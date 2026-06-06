@@ -10,7 +10,7 @@ A lightweight, powerful 3D modeling editor library built on Three.js. Create int
 
 ## Features
 
-- **13 Built-in Shapes**: Box, Sphere, Cylinder, Cone, Torus, Plane, Pyramid, Torus Knot, and Platonic solids (Tetrahedron, Octahedron, Icosahedron, Dodecahedron)
+- **19 Built-in Primitives**: Box, Sphere, Cylinder, Cone, Torus, Plane, Pyramid, Torus Knot, Platonic solids, Polygon, Wedge, Half Cylinder, Half Sphere, Roof, Heart, and Tube
 - **Text Support**: 3D text with multiple fonts (Sans, Serif, Monospace)
 - **Selection System**: Single and multi-select with visual outlining
 - **Transform Controls**: Translate, rotate, and scale with snapping
@@ -153,7 +153,7 @@ See the `examples/` folder for complete working examples:
 
 ### Shapes
 
-Create any of the 13 built-in shapes:
+Create any built-in primitive or 3D text:
 
 ```javascript
 const box = editor.addShape("box", { width: 2, height: 2, depth: 2 });
@@ -221,6 +221,16 @@ editor.redo();
 if (editor.canUndo()) {
   editor.undo();
 }
+```
+
+### Cleanup
+
+Destroy an editor before removing its container or replacing it with another
+instance. This stops rendering, removes window and canvas listeners, and
+releases Three.js controls and WebGL resources.
+
+```javascript
+editor.destroy();
 ```
 
 ### Export

@@ -7,6 +7,7 @@ export default class Renderer {
         this.container = container;
         this.config = config;
         this.renderer = null;
+        this.boundOnResize = this.onResize.bind(this);
         
         this.init();
     }
@@ -36,7 +37,7 @@ export default class Renderer {
         this.container.appendChild(this.renderer.domElement);
         
         // Add resize listener
-        window.addEventListener('resize', this.onResize.bind(this));
+        window.addEventListener('resize', this.boundOnResize);
     }
 
     /**
@@ -87,7 +88,7 @@ export default class Renderer {
      * Dispose renderer
      */
     dispose() {
-        window.removeEventListener('resize', this.onResize.bind(this));
+        window.removeEventListener('resize', this.boundOnResize);
         if (this.renderer) {
             this.renderer.dispose();
             if (this.renderer.domElement.parentNode) {

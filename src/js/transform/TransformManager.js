@@ -15,6 +15,9 @@ export default class TransformManager {
         this.transformControls = null;
         this.currentMode = config.get('transform.mode');
         this.currentSpace = config.get('transform.space');
+        this.boundOnChange = this.onChange.bind(this);
+        this.boundOnDraggingChanged = this.onDraggingChanged.bind(this);
+        this.boundOnObjectChange = this.onObjectChange.bind(this);
         
         this.init();
     }
@@ -33,9 +36,9 @@ export default class TransformManager {
         this.scene.add(this.transformControls);
         
         // Listen to transform events
-        this.transformControls.addEventListener('change', this.onChange.bind(this));
-        this.transformControls.addEventListener('dragging-changed', this.onDraggingChanged.bind(this));
-        this.transformControls.addEventListener('objectChange', this.onObjectChange.bind(this));
+        this.transformControls.addEventListener('change', this.boundOnChange);
+        this.transformControls.addEventListener('dragging-changed', this.boundOnDraggingChanged);
+        this.transformControls.addEventListener('objectChange', this.boundOnObjectChange);
     }
 
     /**
@@ -181,9 +184,9 @@ export default class TransformManager {
      */
     dispose() {
         if (this.transformControls) {
-            this.transformControls.removeEventListener('change', this.onChange.bind(this));
-            this.transformControls.removeEventListener('dragging-changed', this.onDraggingChanged.bind(this));
-            this.transformControls.removeEventListener('objectChange', this.onObjectChange.bind(this));
+            this.transformControls.removeEventListener('change', this.boundOnChange);
+            this.transformControls.removeEventListener('dragging-changed', this.boundOnDraggingChanged);
+            this.transformControls.removeEventListener('objectChange', this.boundOnObjectChange);
             this.transformControls.detach();
             this.scene.remove(this.transformControls);
             this.transformControls.dispose();

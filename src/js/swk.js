@@ -88,6 +88,9 @@ class SWK extends EventEmitter {
     // State
     this.initialized = false;
     this.animationId = null;
+    this.boundAnimate = this.animate.bind(this);
+    this.boundOnCanvasClick = this.onCanvasClick.bind(this);
+    this.boundOnKeyDown = this.onKeyDown.bind(this);
 
     // Initialize
     this.init();
@@ -268,10 +271,10 @@ class SWK extends EventEmitter {
   setupEventListeners() {
     // Canvas click for object selection
     const canvas = this.renderer.getCanvas();
-    canvas.addEventListener("click", this.onCanvasClick.bind(this));
+    canvas.addEventListener("click", this.boundOnCanvasClick);
 
     // Keyboard shortcuts
-    window.addEventListener("keydown", this.onKeyDown.bind(this));
+    window.addEventListener("keydown", this.boundOnKeyDown);
 
     // Transform events for history
     let isTransforming = false;
@@ -448,7 +451,7 @@ class SWK extends EventEmitter {
    * Animation loop
    */
   animate() {
-    this.animationId = requestAnimationFrame(this.animate.bind(this));
+    this.animationId = requestAnimationFrame(this.boundAnimate);
 
     // Update controls
     if (this.controls) {
@@ -1368,9 +1371,9 @@ class SWK extends EventEmitter {
     // Remove event listeners
     const canvas = this.renderer ? this.renderer.getCanvas() : null;
     if (canvas) {
-      canvas.removeEventListener("click", this.onCanvasClick.bind(this));
+      canvas.removeEventListener("click", this.boundOnCanvasClick);
     }
-    window.removeEventListener("keydown", this.onKeyDown.bind(this));
+    window.removeEventListener("keydown", this.boundOnKeyDown);
 
     // Dispose modules
     if (this.uiManager) this.uiManager.destroy();
@@ -1378,6 +1381,7 @@ class SWK extends EventEmitter {
     if (this.groupManager) this.groupManager.clearAllGroups();
     if (this.historyManager) this.historyManager.dispose();
     if (this.transformManager) this.transformManager.dispose();
+    if (this.controls) this.controls.dispose();
     if (this.outliner) this.outliner.dispose();
     if (this.lighting) this.lighting.dispose();
     if (this.cameraManager) this.cameraManager.dispose();

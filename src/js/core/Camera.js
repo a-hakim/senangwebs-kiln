@@ -13,6 +13,7 @@ export default class Camera {
         this.currentCamera = null;
         this.currentMode = config.get('camera.mode');
         this.controls = null;
+        this.boundOnResize = this.onResize.bind(this);
         
         this.init();
     }
@@ -51,7 +52,7 @@ export default class Camera {
             : this.orthographicCamera;
         
         // Add resize listener
-        window.addEventListener('resize', this.onResize.bind(this));
+        window.addEventListener('resize', this.boundOnResize);
     }
 
     /**
@@ -168,6 +169,6 @@ export default class Camera {
      * Dispose camera
      */
     dispose() {
-        window.removeEventListener('resize', this.onResize.bind(this));
+        window.removeEventListener('resize', this.boundOnResize);
     }
 }

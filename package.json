@@ -1,6 +1,6 @@
 {
   "name": "senangwebs-kiln",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "A lightweight, responsive 3D modeling editor library",
   "main": "dist/swk.js",
   "types": "dist/swk.d.ts",
