@@ -34,7 +34,7 @@ class OutlinerPanel extends EventEmitter {
         `;
 
     // Refresh button
-    const refreshBtn = document.getElementById("swk-outliner-refresh");
+    const refreshBtn = this.container.querySelector("#swk-outliner-refresh");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", () => this.refresh());
     }
@@ -46,7 +46,7 @@ class OutlinerPanel extends EventEmitter {
    * Refresh the outliner tree
    */
   refresh() {
-    const tree = document.getElementById("swk-outliner-tree");
+    const tree = this.container.querySelector("#swk-outliner-tree");
     if (!tree) return;
 
     // Get all groups
@@ -101,11 +101,11 @@ class OutlinerPanel extends EventEmitter {
   createTreeItem(object, level = 0) {
     const isGroup = this.swk.isGroupContainer(object);
     const isSelected = this.swk.selectionManager.isSelected(object);
-    const isExpanded = this.expandedGroups.has(object.userData.id);
+    const isExpanded = this.expandedGroups.has(object.uuid);
 
     const item = document.createElement("div");
     item.className = "swk-outliner-item";
-    item.setAttribute("data-object-id", object.userData.id);
+    item.setAttribute("data-object-id", object.uuid);
     if (isSelected) {
       item.classList.add("swk-outliner-item-selected");
     }
@@ -113,32 +113,46 @@ class OutlinerPanel extends EventEmitter {
     // Indentation
     const indent = level * 20;
 
-    // Content
-    let icon = '<ss-icon icon="cube" thickness="2.2"></ss-icon>';
+    // Build content with DOM APIs so scene names/metadata are treated as
+    // plain text and can never inject HTML (F01)
+    const content = document.createElement("div");
+    content.className = "swk-outliner-item-content";
+    content.style.paddingLeft = `${indent}px`;
+
+    let iconSpan;
     if (isGroup) {
-      icon = isExpanded
+      iconSpan = document.createElement("span");
+      iconSpan.className = "swk-outliner-toggle";
+      iconSpan.setAttribute("data-object-id", object.uuid);
+      iconSpan.innerHTML = isExpanded
         ? '<ss-icon icon="chevron-down" thickness="2.2"></ss-icon>'
         : '<ss-icon icon="chevron-right" thickness="2.2"></ss-icon>';
-    } else if (object.userData.shapeType) {
-      icon = this.getShapeIcon(object.userData.shapeType);
+    } else {
+      iconSpan = document.createElement("span");
+      iconSpan.className = "swk-outliner-icon";
+      if (object.userData.shapeType) {
+        iconSpan.innerHTML = this.getShapeIcon(object.userData.shapeType);
+      } else {
+        iconSpan.innerHTML = '<ss-icon icon="cube" thickness="2.2"></ss-icon>';
+      }
     }
+    content.appendChild(iconSpan);
 
-    item.innerHTML = `
-            <div class="swk-outliner-item-content" style="padding-left: ${indent}px;">
-                ${
-                  isGroup
-                    ? `<span class="swk-outliner-toggle" data-object-id="${object.userData.id}">${icon}</span>`
-                    : `<span class="swk-outliner-icon">${icon}</span>`
-                }
-                <span class="swk-outliner-name">${object.name}</span>
-                <span class="swk-outliner-type">${
-                  isGroup ? "Group" : object.userData.shapeType || ""
-                }</span>
-            </div>
-        `;
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "swk-outliner-name";
+    nameSpan.textContent = String(object.name ?? "");
+    content.appendChild(nameSpan);
+
+    const typeSpan = document.createElement("span");
+    typeSpan.className = "swk-outliner-type";
+    typeSpan.textContent = isGroup
+      ? "Group"
+      : String(object.userData.shapeType || "");
+    content.appendChild(typeSpan);
+
+    item.appendChild(content);
 
     // Click to select
-    const content = item.querySelector(".swk-outliner-item-content");
     content.addEventListener("click", (e) => {
       if (!e.target.classList.contains("swk-outliner-toggle")) {
         this.selectObject(object);
@@ -147,13 +161,11 @@ class OutlinerPanel extends EventEmitter {
 
     // Toggle group expansion
     if (isGroup) {
-      const toggle = item.querySelector(".swk-outliner-toggle");
-      if (toggle) {
-        toggle.addEventListener("click", (e) => {
-          e.stopPropagation();
-          this.toggleGroup(object);
-        });
-      }
+      const toggle = iconSpan;
+      toggle.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.toggleGroup(object);
+      });
     }
 
     // Add children if group is expanded
@@ -205,7 +217,7 @@ class OutlinerPanel extends EventEmitter {
    * @param {THREE.Object3D} group - Group to toggle
    */
   toggleGroup(group) {
-    const id = group.userData.id;
+    const id = group.uuid;
     if (this.expandedGroups.has(id)) {
       this.expandedGroups.delete(id);
     } else {
@@ -230,7 +242,7 @@ class OutlinerPanel extends EventEmitter {
     // Add selected class to selected objects
     selectedObjects.forEach((obj) => {
       const item = this.container.querySelector(
-        `[data-object-id="${obj.userData.id}"]`
+        `[data-object-id="${obj.uuid}"]`
       );
       if (item) {
         item.classList.add("swk-outliner-item-selected");

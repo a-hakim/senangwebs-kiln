@@ -91,6 +91,12 @@ export const DEFAULT_CONFIG = {
         maxSize: HISTORY_MAX_SIZE
     },
     
+    // Fonts for text shapes (null = built-in defaults; mono is bundled) (F14)
+    fonts: {
+        sans: null,
+        serif: null
+    },
+    
     // Callbacks
     callbacks: {
         onObjectAdded: null,

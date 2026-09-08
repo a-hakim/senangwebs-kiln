@@ -149,7 +149,7 @@ class ControlsPanel extends EventEmitter {
     });
 
     // View select
-    const viewSelect = document.getElementById("swk-view-select");
+    const viewSelect = this.container.querySelector("#swk-view-select");
     if (viewSelect) {
       viewSelect.addEventListener("change", (e) => {
         const view = e.target.value;
@@ -160,7 +160,7 @@ class ControlsPanel extends EventEmitter {
     }
 
     // Snap select
-    const snapSelect = document.getElementById("swk-snap-select");
+    const snapSelect = this.container.querySelector("#swk-snap-select");
     if (snapSelect) {
       snapSelect.addEventListener("change", (e) => {
         const value = parseFloat(e.target.value);
@@ -169,44 +169,44 @@ class ControlsPanel extends EventEmitter {
     }
 
     // History buttons
-    const undoBtn = document.getElementById("swk-undo-btn");
+    const undoBtn = this.container.querySelector("#swk-undo-btn");
     if (undoBtn) {
       undoBtn.addEventListener("click", () => this.swk.undo());
     }
 
-    const redoBtn = document.getElementById("swk-redo-btn");
+    const redoBtn = this.container.querySelector("#swk-redo-btn");
     if (redoBtn) {
       redoBtn.addEventListener("click", () => this.swk.redo());
     }
 
     // Action buttons
-    const groupBtn = document.getElementById("swk-group-btn");
+    const groupBtn = this.container.querySelector("#swk-group-btn");
     if (groupBtn) {
       groupBtn.addEventListener("click", () => this.swk.groupSelected());
     }
 
-    const ungroupBtn = document.getElementById("swk-ungroup-btn");
+    const ungroupBtn = this.container.querySelector("#swk-ungroup-btn");
     if (ungroupBtn) {
       ungroupBtn.addEventListener("click", () => this.swk.ungroupSelected());
     }
 
-    const duplicateBtn = document.getElementById("swk-duplicate-btn");
+    const duplicateBtn = this.container.querySelector("#swk-duplicate-btn");
     if (duplicateBtn) {
       duplicateBtn.addEventListener("click", () => this.swk.duplicateObject());
     }
 
-    const deleteBtn = document.getElementById("swk-delete-btn");
+    const deleteBtn = this.container.querySelector("#swk-delete-btn");
     if (deleteBtn) {
       deleteBtn.addEventListener("click", () => this.swk.deleteObject());
     }
 
     // Export buttons
-    const exportGltfBtn = document.getElementById("swk-export-gltf-btn");
+    const exportGltfBtn = this.container.querySelector("#swk-export-gltf-btn");
     if (exportGltfBtn) {
       exportGltfBtn.addEventListener("click", () => this.swk.exportGLTF());
     }
 
-    const exportStlBtn = document.getElementById("swk-export-stl-btn");
+    const exportStlBtn = this.container.querySelector("#swk-export-stl-btn");
     if (exportStlBtn) {
       exportStlBtn.addEventListener("click", () => this.swk.exportSTL());
     }
@@ -247,8 +247,8 @@ class ControlsPanel extends EventEmitter {
    * @param {Object} data - History state data
    */
   updateHistoryState(data) {
-    const undoBtn = document.getElementById("swk-undo-btn");
-    const redoBtn = document.getElementById("swk-redo-btn");
+    const undoBtn = this.container.querySelector("#swk-undo-btn");
+    const redoBtn = this.container.querySelector("#swk-redo-btn");
 
     if (undoBtn) {
       undoBtn.disabled = !data.canUndo;
@@ -264,10 +264,10 @@ class ControlsPanel extends EventEmitter {
    * @param {Array} selectedObjects - Currently selected objects
    */
   updateActionButtonStates(selectedObjects) {
-    const groupBtn = document.getElementById("swk-group-btn");
-    const ungroupBtn = document.getElementById("swk-ungroup-btn");
-    const duplicateBtn = document.getElementById("swk-duplicate-btn");
-    const deleteBtn = document.getElementById("swk-delete-btn");
+    const groupBtn = this.container.querySelector("#swk-group-btn");
+    const ungroupBtn = this.container.querySelector("#swk-ungroup-btn");
+    const duplicateBtn = this.container.querySelector("#swk-duplicate-btn");
+    const deleteBtn = this.container.querySelector("#swk-delete-btn");
 
     const selectionCount = selectedObjects.length;
 

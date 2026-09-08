@@ -15,12 +15,25 @@ export default class GroupManager {
     }
 
     /**
-     * Create group from selected objects
+     * Create group from selected objects.
+     * Nested grouping is not supported and is rejected explicitly (F07).
      */
     createGroup(objects, name = null) {
         if (!objects || objects.length === 0) {
             console.warn('SWK: No objects provided for grouping');
             return null;
+        }
+
+        // Reject group containers and objects that already belong to a group
+        for (const obj of objects) {
+            if (this.isGroupContainer(obj)) {
+                console.warn('SWK: Nested groups are not supported');
+                return null;
+            }
+            if (this.isGrouped(obj)) {
+                console.warn('SWK: Object is already part of a group: ' + (obj.name || obj.uuid));
+                return null;
+            }
         }
 
         // Generate group ID and name
@@ -309,6 +322,12 @@ export default class GroupManager {
         const group = this.getGroupByContainer(groupContainer);
         if (!group) return false;
 
+        // Reject group containers (nested groups are not supported, F07)
+        if (this.isGroupContainer(object)) {
+            console.warn('SWK: Nested groups are not supported');
+            return false;
+        }
+
         // Remove from current group if already grouped
         if (this.isGrouped(object)) {
             this.removeFromGroup(object);
@@ -345,14 +364,70 @@ export default class GroupManager {
     }
 
     /**
-     * Clear all groups
+     * Remove a group record and its container from the scene without
+     * touching children (used when children are deleted separately)
+     */
+    removeGroupByContainer(container) {
+        const index = this.groups.findIndex(g => g.container === container);
+        if (index === -1) return false;
+
+        this.groups.splice(index, 1);
+
+        if (container.parent) {
+            container.parent.remove(container);
+        }
+
+        this.eventEmitter.emit('groupRemoved', container);
+
+        const callback = this.config.get('callbacks.onGroupRemoved');
+        if (callback && typeof callback === 'function') {
+            callback(container);
+        }
+
+        return true;
+    }
+
+    /**
+     * Detach an object from its group registry and parent without
+     * re-parenting it to the scene (caller decides where it goes)
+     */
+    detachObjectFromGroup(object) {
+        const group = this.findObjectGroup(object);
+        if (!group) return false;
+
+        const index = group.children.indexOf(object);
+        if (index > -1) {
+            group.children.splice(index, 1);
+        }
+
+        if (object.parent) {
+            object.parent.remove(object);
+        }
+
+        object.userData.groupId = null;
+
+        // If the group is now empty, remove its record and container
+        if (group.children.length === 0 && group.container) {
+            this.removeGroupByContainer(group.container);
+        }
+
+        return true;
+    }
+
+    /**
+     * Clear all groups: remove containers from the scene and empty the
+     * registry without re-adding children to the scene (F02)
      */
     clearAllGroups() {
         [...this.groups].forEach(group => {
-            if (group.container) {
-                this.ungroup(group.container);
+            if (group.container && group.container.parent) {
+                group.container.parent.remove(group.container);
             }
+            group.children.forEach(child => {
+                child.userData.groupId = null;
+            });
         });
+        this.groups = [];
     }
 
     /**

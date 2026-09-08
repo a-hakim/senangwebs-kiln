@@ -74,7 +74,7 @@ class ShapesPanel extends EventEmitter {
             </div>
         `;
 
-    const grid = document.getElementById("swk-shapes-grid");
+    const grid = this.container.querySelector("#swk-shapes-grid");
 
     // Create shape buttons
     this.shapes.forEach((shape) => {

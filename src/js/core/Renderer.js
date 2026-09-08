@@ -38,14 +38,25 @@ export default class Renderer {
         
         // Add resize listener
         window.addEventListener('resize', this.boundOnResize);
+        
+        // Observe the container itself so embedded/hidden layouts resize
+        // without a window resize (F20)
+        if (typeof ResizeObserver !== 'undefined') {
+            this.resizeObserver = new ResizeObserver(() => this.onResize());
+            this.resizeObserver.observe(this.container);
+        }
     }
 
     /**
-     * Handle window resize
+     * Handle window or container resize
      */
     onResize() {
         const width = this.container.clientWidth;
         const height = this.container.clientHeight;
+        
+        // Guard zero dimensions (e.g. hidden containers) (F20)
+        if (width <= 0 || height <= 0) return;
+        
         this.renderer.setSize(width, height);
     }
 
@@ -89,6 +100,10 @@ export default class Renderer {
      */
     dispose() {
         window.removeEventListener('resize', this.boundOnResize);
+        if (this.resizeObserver) {
+            this.resizeObserver.disconnect();
+            this.resizeObserver = null;
+        }
         if (this.renderer) {
             this.renderer.dispose();
             if (this.renderer.domElement.parentNode) {

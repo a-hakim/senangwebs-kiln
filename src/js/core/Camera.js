@@ -21,7 +21,8 @@ export default class Camera {
     init() {
         const width = this.container.clientWidth;
         const height = this.container.clientHeight;
-        const aspect = width / height;
+        // Guard zero dimensions during hidden-container init (F20)
+        const aspect = width > 0 && height > 0 ? width / height : 1;
         
         // Create perspective camera
         const fov = this.config.get('camera.fov');
@@ -53,14 +54,24 @@ export default class Camera {
         
         // Add resize listener
         window.addEventListener('resize', this.boundOnResize);
+        
+        // Observe the container so camera aspect follows layout changes (F20)
+        if (typeof ResizeObserver !== 'undefined') {
+            this.resizeObserver = new ResizeObserver(() => this.onResize());
+            this.resizeObserver.observe(this.container);
+        }
     }
 
     /**
-     * Handle window resize
+     * Handle window or container resize
      */
     onResize() {
         const width = this.container.clientWidth;
         const height = this.container.clientHeight;
+        
+        // Guard zero dimensions to avoid non-finite aspect ratios (F20)
+        if (width <= 0 || height <= 0) return;
+        
         const aspect = width / height;
         
         // Update perspective camera
@@ -170,5 +181,9 @@ export default class Camera {
      */
     dispose() {
         window.removeEventListener('resize', this.boundOnResize);
+        if (this.resizeObserver) {
+            this.resizeObserver.disconnect();
+            this.resizeObserver = null;
+        }
     }
 }

@@ -40,7 +40,7 @@ class PropertyPanel extends EventEmitter {
             </div>
         `;
         
-        this.contentElement = document.getElementById('swk-property-content');
+        this.contentElement = this.container.querySelector('#swk-property-content');
     }
 
     /**
@@ -80,12 +80,15 @@ class PropertyPanel extends EventEmitter {
     }
 
     /**
-     * Escape HTML for use in attributes
+     * Escape HTML for use in text or attribute contexts
      */
     escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
+        return String(text ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     /**
@@ -102,7 +105,7 @@ class PropertyPanel extends EventEmitter {
             <div class="swk-property-section">
                 <div class="swk-property-group">
                     <label class="swk-property-label">Name</label>
-                    <input type="text" class="swk-property-input" id="prop-name" value="${object.name}">
+                    <input type="text" class="swk-property-input" id="prop-name" value="">
                 </div>
             </div>
             
@@ -154,15 +157,15 @@ class PropertyPanel extends EventEmitter {
                 
                 <div class="swk-property-group">
                     <label class="swk-property-label">Text</label>
-                    <input type="text" class="swk-property-input" id="prop-text" value="${this.escapeHtml(object.userData.textContent || '')}">
+                    <input type="text" class="swk-property-input" id="prop-text" value="">
                 </div>
                 
                 <div class="swk-property-group">
                     <label class="swk-property-label">Font</label>
                     <select class="swk-property-input" id="prop-font">
-                        <option value="sans" ${object.userData.textFont === 'sans' ? 'selected' : ''}>Sans</option>
-                        <option value="serif" ${object.userData.textFont === 'serif' ? 'selected' : ''}>Serif</option>
-                        <option value="mono" ${object.userData.textFont === 'mono' ? 'selected' : ''}>Monospace</option>
+                        <option value="sans">Sans</option>
+                        <option value="serif">Serif</option>
+                        <option value="mono">Monospace</option>
                     </select>
                 </div>
                 
@@ -199,6 +202,25 @@ class PropertyPanel extends EventEmitter {
             ` : ''}
         `;
         
+        // Assign untrusted string values through DOM APIs so scene names and
+        // text content can never break out of attributes (F01)
+        const nameInput = this.container.querySelector('#prop-name');
+        if (nameInput) {
+            nameInput.value = String(object.name ?? '');
+        }
+        
+        if (isText) {
+            const textInput = this.container.querySelector('#prop-text');
+            if (textInput) {
+                textInput.value = String(object.userData.textContent || '');
+            }
+            const fontSelect = this.container.querySelector('#prop-font');
+            if (fontSelect) {
+                const font = object.userData.textFont;
+                fontSelect.value = ['sans', 'serif', 'mono'].includes(font) ? font : 'sans';
+            }
+        }
+        
         this.attachEventListeners(object);
     }
 
@@ -227,7 +249,7 @@ class PropertyPanel extends EventEmitter {
      */
     attachEventListeners(object) {
         // Name
-        const nameInput = document.getElementById('prop-name');
+        const nameInput = this.container.querySelector('#prop-name');
         if (nameInput) {
             nameInput.addEventListener('change', (e) => {
                 object.name = e.target.value;
@@ -238,7 +260,7 @@ class PropertyPanel extends EventEmitter {
         
         // Position
         ['x', 'y', 'z'].forEach(axis => {
-            const input = document.getElementById(`prop-pos-${axis}`);
+            const input = this.container.querySelector(`#prop-pos-${axis}`);
             if (input) {
                 input.addEventListener('change', (e) => {
                     object.position[axis] = parseFloat(e.target.value) || 0;
@@ -250,7 +272,7 @@ class PropertyPanel extends EventEmitter {
         
         // Rotation (convert degrees to radians)
         ['x', 'y', 'z'].forEach(axis => {
-            const input = document.getElementById(`prop-rot-${axis}`);
+            const input = this.container.querySelector(`#prop-rot-${axis}`);
             if (input) {
                 input.addEventListener('change', (e) => {
                     const degrees = parseFloat(e.target.value) || 0;
@@ -263,7 +285,7 @@ class PropertyPanel extends EventEmitter {
         
         // Scale
         ['x', 'y', 'z'].forEach(axis => {
-            const input = document.getElementById(`prop-scale-${axis}`);
+            const input = this.container.querySelector(`#prop-scale-${axis}`);
             if (input) {
                 input.addEventListener('change', (e) => {
                     const value = parseFloat(e.target.value) || 0.01;
@@ -275,17 +297,19 @@ class PropertyPanel extends EventEmitter {
         });
         
         // Color
-        const colorInput = document.getElementById('prop-color');
+        const colorInput = this.container.querySelector('#prop-color');
         if (colorInput && object.material) {
             colorInput.addEventListener('change', (e) => {
                 object.material.color.set(e.target.value);
+                // Keep userData.color in sync so save/duplicate/load preserves appearance
+                object.userData.color = object.material.color.getHex();
                 this.swk.captureState('Change color');
                 this.emit('propertyChanged', { object, property: 'color', value: e.target.value });
             });
         }
         
         // Text content
-        const textInput = document.getElementById('prop-text');
+        const textInput = this.container.querySelector('#prop-text');
         if (textInput) {
             textInput.addEventListener('change', (e) => {
                 this.updateTextGeometry(object, e.target.value, object.userData.textFont, object.userData.textHeight, object.userData.textBevel);
@@ -293,7 +317,7 @@ class PropertyPanel extends EventEmitter {
         }
         
         // Font type
-        const fontInput = document.getElementById('prop-font');
+        const fontInput = this.container.querySelector('#prop-font');
         if (fontInput) {
             fontInput.addEventListener('change', (e) => {
                 this.updateTextGeometry(object, object.userData.textContent, e.target.value, object.userData.textHeight, object.userData.textBevel);
@@ -301,7 +325,7 @@ class PropertyPanel extends EventEmitter {
         }
         
         // Font size
-        const fontSizeInput = document.getElementById('prop-font-size');
+        const fontSizeInput = this.container.querySelector('#prop-font-size');
         if (fontSizeInput) {
             fontSizeInput.addEventListener('change', (e) => {
                 const size = Math.max(0.1, parseFloat(e.target.value) || 0.2);
@@ -310,8 +334,8 @@ class PropertyPanel extends EventEmitter {
         }
 
         // Polygon sides (range + numeric display)
-        const polygonRange = document.getElementById('prop-polygon-sides');
-        const polygonRangeValue = document.getElementById('prop-polygon-sides-value');
+        const polygonRange = this.container.querySelector('#prop-polygon-sides');
+        const polygonRangeValue = this.container.querySelector('#prop-polygon-sides-value');
         if (polygonRange) {
             // Update displayed numeric value while sliding
             polygonRange.addEventListener('input', (e) => {
@@ -329,8 +353,8 @@ class PropertyPanel extends EventEmitter {
         }
 
         // Tube properties (hole radius & length)
-        const tubeHoleInput = document.getElementById('prop-tube-hole');
-        const tubeLengthInput = document.getElementById('prop-tube-length');
+        const tubeHoleInput = this.container.querySelector('#prop-tube-hole');
+        const tubeLengthInput = this.container.querySelector('#prop-tube-length');
         if (tubeHoleInput) {
             tubeHoleInput.addEventListener('change', (e) => {
                 const holeRadius = Math.max(0.01, parseFloat(e.target.value) || 0.25);
@@ -358,7 +382,7 @@ class PropertyPanel extends EventEmitter {
         
         // Update position fields
         ['x', 'y', 'z'].forEach(axis => {
-            const input = document.getElementById(`prop-pos-${axis}`);
+            const input = this.container.querySelector(`#prop-pos-${axis}`);
             if (input) {
                 input.value = object.position[axis].toFixed(3);
             }
@@ -366,7 +390,7 @@ class PropertyPanel extends EventEmitter {
         
         // Update rotation fields (convert radians to degrees)
         ['x', 'y', 'z'].forEach(axis => {
-            const input = document.getElementById(`prop-rot-${axis}`);
+            const input = this.container.querySelector(`#prop-rot-${axis}`);
             if (input) {
                 input.value = (object.rotation[axis] * 180 / Math.PI).toFixed(1);
             }
@@ -374,7 +398,7 @@ class PropertyPanel extends EventEmitter {
         
         // Update scale fields
         ['x', 'y', 'z'].forEach(axis => {
-            const input = document.getElementById(`prop-scale-${axis}`);
+            const input = this.container.querySelector(`#prop-scale-${axis}`);
             if (input) {
                 input.value = object.scale[axis].toFixed(3);
             }

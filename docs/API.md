@@ -40,7 +40,7 @@ const editor = new SWK('#editor', {
 
 ### `SWK.autoInit()`
 
-Automatically initializes all elements with `data-swk-init="true"` attribute.
+Automatically initializes all elements with `data-swk` attribute.
 
 **Returns:** Array of SWK instances
 
@@ -590,7 +590,7 @@ Initialize SWK using HTML `data-*` attributes:
 
 ```html
 <div id="editor"
-     data-swk-init="true"
+     data-swk
      data-swk-width="100%"
      data-swk-height="100%"
      data-swk-viewport-background="#e2e8f0"
@@ -648,7 +648,7 @@ data-swk-features-export="true"
 
 ```html
 <div id="editor"
-     data-swk-init="true"
+     data-swk
      data-swk-viewport-background="#f0f0f0"
      data-swk-grid-show="true"
      data-swk-camera-mode="perspective"

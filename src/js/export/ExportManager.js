@@ -5,7 +5,11 @@
  */
 
 import EventEmitter from '../core/EventEmitter.js';
+import { SHAPE_TYPES } from '../utils/Constants.js';
 import { getTimestamp, downloadFile } from '../utils/Helpers.js';
+
+// Maximum imported object count to prevent resource exhaustion
+const MAX_IMPORT_OBJECTS = 10000;
 
 class ExportManager extends EventEmitter {
     /**
@@ -35,14 +39,16 @@ class ExportManager extends EventEmitter {
 
     /**
      * Prepare scene for export (filter out non-exportable objects)
-     * @returns {Array} Array of exportable objects
+     * @returns {Array} Array of exportable objects (includes group containers)
      */
     prepareSceneForExport() {
         const exportableObjects = [];
         
         this.scene.children.forEach(child => {
-            // Only export user-created objects
-            if (child.userData && child.userData.isUserObject) {
+            const ud = child.userData || {};
+            // Export user-created objects. Group containers are included so
+            // their children are exported with hierarchy and transforms (F05)
+            if (ud.isUserObject || ud.isGroupResult) {
                 exportableObjects.push(child);
             }
         });
@@ -60,21 +66,38 @@ class ExportManager extends EventEmitter {
         
         // Clone objects to temporary scene
         objects.forEach(obj => {
-            const clone = obj.clone();
+            const clone = obj.clone(true);
             exportScene.add(clone);
         });
+        
+        // Ensure world matrices reflect the latest transforms
+        exportScene.updateMatrixWorld(true);
         
         return exportScene;
     }
 
     /**
-     * Export scene as GLTF/GLB format
+     * Clone an object baking its current world transform into the clone root,
+     * so selected children keep their intended world placement when detached
+     * from transformed parents (F11)
+     */
+    cloneWithWorldTransform(obj) {
+        const clone = obj.clone(true);
+        obj.updateWorldMatrix(true, false);
+        clone.matrix.copy(obj.matrixWorld);
+        clone.matrix.decompose(clone.position, clone.quaternion, clone.scale);
+        clone.updateMatrix();
+        return clone;
+    }
+    
+    /**
+     * Export a explicit list of objects as GLTF/GLB (stateless - does not
+     * touch shared manager state, F10)
+     * @param {Array<THREE.Object3D>} objects - Objects to export
      * @param {Object} options - Export options
-     * @param {boolean} options.binary - Export as GLB (binary) instead of GLTF
-     * @param {string} options.filename - Custom filename (without extension)
      * @returns {Promise<boolean>} Success status
      */
-    async exportGLTF(options = {}) {
+    async exportObjectsGLTF(objects, options = {}) {
         if (!this.hasGLTFExporter) {
             console.error('GLTFExporter is not available');
             this.emit('exportError', { format: 'gltf', error: 'GLTFExporter not found' });
@@ -88,14 +111,18 @@ class ExportManager extends EventEmitter {
         try {
             this.emit('exportStart', { format: extension });
             
-            // Create export scene
-            const exportScene = this.createExportScene();
-            
-            if (exportScene.children.length === 0) {
+            if (!objects || objects.length === 0) {
                 console.warn('No objects to export');
                 this.emit('exportError', { format: extension, error: 'No objects to export' });
                 return false;
             }
+            
+            // Build a temporary scene from the given objects
+            const exportScene = new THREE.Scene();
+            objects.forEach(obj => {
+                exportScene.add(obj.clone(true));
+            });
+            exportScene.updateMatrixWorld(true);
             
             // Create exporter
             const exporter = new THREE.GLTFExporter();
@@ -109,43 +136,64 @@ class ExportManager extends EventEmitter {
                 maxTextureSize: 4096
             };
             
-            // Export
+            // Export - settle the promise exactly once with a guaranteed
+            // error path and binary output validation (F04)
             return new Promise((resolve) => {
-                exporter.parse(
-                    exportScene,
-                    (result) => {
-                        try {
-                            if (binary) {
-                                // GLB - binary format
-                                const blob = new Blob([result], { type: 'application/octet-stream' });
-                                downloadFile(blob, `${filename}.${extension}`);
-                            } else {
-                                // GLTF - JSON format
-                                const output = JSON.stringify(result, null, 2);
-                                const blob = new Blob([output], { type: 'application/json' });
-                                downloadFile(blob, `${filename}.${extension}`);
+                let settled = false;
+                
+                const fail = (error) => {
+                    if (settled) return;
+                    settled = true;
+                    console.error('GLTF export failed:', error);
+                    this.emit('exportError', { format: extension, error: error.message });
+                    resolve(false);
+                };
+                
+                const succeed = (result) => {
+                    if (settled) return;
+                    try {
+                        if (binary) {
+                            // GLB - validate binary output before download (F04)
+                            if (!(result instanceof ArrayBuffer) || result.byteLength < 12) {
+                                throw new Error('GLTFExporter returned invalid binary output');
                             }
-                            
-                            console.log(`Exported ${exportScene.children.length} objects as ${extension.toUpperCase()}`);
-                            this.emit('exportComplete', { 
-                                format: extension, 
-                                filename: `${filename}.${extension}`,
-                                objectCount: exportScene.children.length
-                            });
-                            resolve(true);
-                        } catch (error) {
-                            console.error('Failed to download exported file:', error);
-                            this.emit('exportError', { format: extension, error: error.message });
-                            resolve(false);
+                            const magic = new Uint8Array(result, 0, 4);
+                            const isGlb = magic[0] === 0x67 && magic[1] === 0x6c &&
+                                          magic[2] === 0x54 && magic[3] === 0x46; // 'glTF'
+                            if (!isGlb) {
+                                throw new Error('GLB output has invalid magic header');
+                            }
+                            const blob = new Blob([result], { type: 'application/octet-stream' });
+                            downloadFile(blob, `${filename}.${extension}`);
+                        } else {
+                            // GLTF - JSON format
+                            if (!result || typeof result !== 'object') {
+                                throw new Error('GLTFExporter returned invalid JSON output');
+                            }
+                            const output = JSON.stringify(result, null, 2);
+                            const blob = new Blob([output], { type: 'application/json' });
+                            downloadFile(blob, `${filename}.${extension}`);
                         }
-                    },
-                    (error) => {
-                        console.error('GLTF export failed:', error);
-                        this.emit('exportError', { format: extension, error: error.message });
-                        resolve(false);
-                    },
-                    exportOptions
-                );
+                        
+                        console.log(`Exported ${exportScene.children.length} objects as ${extension.toUpperCase()}`);
+                        this.emit('exportComplete', { 
+                            format: extension, 
+                            filename: `${filename}.${extension}`,
+                            objectCount: exportScene.children.length
+                        });
+                        settled = true;
+                        resolve(true);
+                    } catch (error) {
+                        fail(error);
+                    }
+                };
+                
+                try {
+                    // r128 GLTFExporter signature: parse(input, onDone, options)
+                    exporter.parse(exportScene, succeed, exportOptions);
+                } catch (error) {
+                    fail(error);
+                }
             });
             
         } catch (error) {
@@ -156,13 +204,25 @@ class ExportManager extends EventEmitter {
     }
 
     /**
-     * Export scene as STL format
+     * Export scene as GLTF/GLB format
+     * @param {Object} options - Export options
+     * @param {boolean} options.binary - Export as GLB (binary) instead of GLTF
+     * @param {string} options.filename - Custom filename (without extension)
+     * @returns {Promise<boolean>} Success status
+     */
+    async exportGLTF(options = {}) {
+        return this.exportObjectsGLTF(this.prepareSceneForExport(), options);
+    }
+    
+    /**
+     * Export a explicit list of objects as STL (stateless, F10)
+     * @param {Array<THREE.Object3D>} objects - Objects to export
      * @param {Object} options - Export options
      * @param {boolean} options.binary - Export as binary STL instead of ASCII
      * @param {string} options.filename - Custom filename (without extension)
      * @returns {Promise<boolean>} Success status
      */
-    async exportSTL(options = {}) {
+    async exportObjectsSTL(objects, options = {}) {
         if (!this.hasSTLExporter) {
             console.error('STLExporter is not available');
             this.emit('exportError', { format: 'stl', error: 'STLExporter not found' });
@@ -175,10 +235,7 @@ class ExportManager extends EventEmitter {
         try {
             this.emit('exportStart', { format: 'stl' });
             
-            // Get exportable objects
-            const objects = this.prepareSceneForExport();
-            
-            if (objects.length === 0) {
+            if (!objects || objects.length === 0) {
                 console.warn('No objects to export');
                 this.emit('exportError', { format: 'stl', error: 'No objects to export' });
                 return false;
@@ -191,8 +248,11 @@ class ExportManager extends EventEmitter {
             // We'll create a group and export it
             const exportGroup = new THREE.Group();
             objects.forEach(obj => {
-                exportGroup.add(obj.clone());
+                exportGroup.add(obj.clone(true));
             });
+            
+            // Ensure world matrices reflect the latest transforms (F11)
+            exportGroup.updateMatrixWorld(true);
             
             // Export
             const result = exporter.parse(exportGroup, { binary: binary });
@@ -226,7 +286,20 @@ class ExportManager extends EventEmitter {
     }
 
     /**
-     * Export selected objects only
+     * Export scene as STL format
+     * @param {Object} options - Export options
+     * @param {boolean} options.binary - Export as binary STL instead of ASCII
+     * @param {string} options.filename - Custom filename (without extension)
+     * @returns {Promise<boolean>} Success status
+     */
+    async exportSTL(options = {}) {
+        return this.exportObjectsSTL(this.prepareSceneForExport(), options);
+    }
+
+    /**
+     * Export selected objects only.
+     * Stateless: works on a temporary clone list and never swaps shared
+     * manager state, so concurrent calls cannot corrupt each other (F10)
      * @param {string} format - Export format ('gltf', 'glb', or 'stl')
      * @param {Object} options - Export options
      * @returns {Promise<boolean>} Success status
@@ -240,30 +313,21 @@ class ExportManager extends EventEmitter {
             return false;
         }
         
-        // Create temporary scene with selected objects
-        const tempScene = new THREE.Scene();
-        selected.forEach(obj => {
-            tempScene.add(obj.clone());
-        });
-        
-        // Temporarily swap scenes
-        const originalScene = this.scene;
-        this.scene = tempScene;
+        // Build stateless export list with world transforms baked in (F11)
+        const exportObjects = selected.map(obj => this.cloneWithWorldTransform(obj));
         
         let result;
         if (format === 'glb') {
-            result = await this.exportGLTF({ ...options, binary: true });
+            result = await this.exportObjectsGLTF(exportObjects, { ...options, binary: true });
         } else if (format === 'gltf') {
-            result = await this.exportGLTF({ ...options, binary: false });
+            result = await this.exportObjectsGLTF(exportObjects, { ...options, binary: false });
         } else if (format === 'stl') {
-            result = await this.exportSTL(options);
+            result = await this.exportObjectsSTL(exportObjects, options);
         } else {
             console.error('Unknown export format:', format);
+            this.emit('exportError', { format, error: `Unknown export format: ${format}` });
             result = false;
         }
-        
-        // Restore original scene
-        this.scene = originalScene;
         
         return result;
     }
@@ -350,6 +414,14 @@ class ExportManager extends EventEmitter {
                         rotation: obj.quaternion.toArray(),
                         scale: obj.scale.toArray()
                     },
+                    // Serialize actual runtime appearance and visibility (F06)
+                    visible: obj.visible,
+                    material: obj.material ? {
+                        color: obj.material.color.getHex(),
+                        opacity: obj.material.opacity,
+                        transparent: obj.material.transparent,
+                        wireframe: obj.material.wireframe
+                    } : null,
                     groupId: obj.userData.groupId || null
                 };
                 
@@ -378,72 +450,215 @@ class ExportManager extends EventEmitter {
     }
 
     /**
-     * Import scene from JSON
+     * Validate an import document completely before any scene mutation (F03)
+     * @param {Object} data - Parsed JSON document
+     * @returns {string|null} Error message or null when valid
+     */
+    _validateImportDocument(data) {
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            return 'Invalid JSON document';
+        }
+        if (!data.metadata || typeof data.metadata !== 'object') {
+            return 'Missing scene metadata';
+        }
+        if (!Array.isArray(data.objects)) {
+            return 'Missing objects array';
+        }
+        if (data.objects.length > MAX_IMPORT_OBJECTS) {
+            return `Too many objects (limit is ${MAX_IMPORT_OBJECTS})`;
+        }
+        if (data.groups && !Array.isArray(data.groups)) {
+            return 'Invalid groups array';
+        }
+        
+        const validShapeTypes = Object.values(SHAPE_TYPES);
+        
+        for (const objData of data.objects) {
+            if (!objData || typeof objData !== 'object' || Array.isArray(objData)) {
+                return 'Invalid object entry';
+            }
+            const type = typeof objData.type === 'string' ? objData.type.toLowerCase() : null;
+            if (!type || !validShapeTypes.includes(type)) {
+                return `Unsupported shape type: ${JSON.stringify(objData.type ?? null)}`;
+            }
+            if (objData.userData !== undefined && (objData.userData === null || typeof objData.userData !== 'object' || Array.isArray(objData.userData))) {
+                return 'Invalid userData for object';
+            }
+            const transformError = this._validateTransform(objData.transform);
+            if (transformError) {
+                return transformError;
+            }
+            if (objData.material !== undefined && objData.material !== null && typeof objData.material !== 'object') {
+                return 'Invalid material for object';
+            }
+        }
+        
+        for (const groupData of data.groups || []) {
+            if (!groupData || typeof groupData !== 'object' || !groupData.id) {
+                return 'Invalid group entry';
+            }
+            const transformError = this._validateTransform(groupData.transform);
+            if (transformError) {
+                return transformError;
+            }
+        }
+        
+        return null;
+    }
+    
+    /**
+     * Validate a transform block (position/rotation/scale arrays)
+     */
+    _validateTransform(transform) {
+        if (transform === undefined || transform === null) return null;
+        if (typeof transform !== 'object') return 'Invalid transform';
+        
+        const check = (arr, label, minLen) => {
+            if (arr === undefined) return null;
+            if (!Array.isArray(arr) || arr.length < minLen || !arr.every(n => Number.isFinite(n))) {
+                return `Invalid ${label} in transform`;
+            }
+            return null;
+        };
+        
+        return check(transform.position, 'position', 3) ||
+               check(transform.rotation, 'rotation', 4) ||
+               check(transform.scale, 'scale', 3);
+    }
+    
+    /**
+     * Copy plain JSON-safe userData, blocking prototype-pollution keys (F01/F03)
+     */
+    _sanitizeUserData(userData) {
+        const clean = {};
+        if (!userData || typeof userData !== 'object') return clean;
+        for (const key of Object.keys(userData)) {
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+            const value = userData[key];
+            const t = typeof value;
+            if (t === 'string' || t === 'number' || t === 'boolean' || value === null) {
+                clean[key] = value;
+            } else if (Array.isArray(value) && value.every(v => ['string', 'number', 'boolean'].includes(typeof v) || v === null)) {
+                clean[key] = [...value];
+            }
+        }
+        return clean;
+    }
+    
+    /**
+     * Reconstruct a single object from import data without touching the scene
+     * @returns {THREE.Object3D|null} The created mesh or null on failure
+     */
+    _reconstructObject(objData) {
+        const userData = this._sanitizeUserData(objData.userData);
+        
+        // Reconstruct options from userData
+        const options = {
+            color: userData.color,
+            skipStateCapture: true
+        };
+        
+        // Map specific properties based on type
+        if (objData.type === 'text') {
+            options.text = userData.textContent;
+            options.font = userData.textFont;
+            options.height = userData.textHeight;
+            options.bevel = userData.textBevel;
+        } else if (objData.type === 'polygon') {
+            options.sides = userData.polygonSides;
+        } else if (objData.type === 'tube') {
+            options.radius = userData.outerRadius;
+            options.holeRadius = userData.holeRadius;
+            options.length = userData.length;
+        } else if (objData.type === 'box' && userData.boxSize) {
+            options.width = userData.boxSize[0];
+            options.height = userData.boxSize[1];
+            options.depth = userData.boxSize[2];
+        } else if (objData.type === 'sphere' && userData.sphereRadius != null) {
+            options.radius = userData.sphereRadius;
+        }
+        
+        return this.swk.shapeFactory.createShape(objData.type, options);
+    }
+    
+    /**
+     * Import scene from JSON.
+     * Fully validates and reconstructs before committing; on any failure the
+     * current scene, selection, and history are left untouched (F03).
      * @param {string|Object} jsonContent - JSON string or object
      * @returns {Promise<boolean>} Success status
      */
     async importJSON(jsonContent) {
+        let staged = [];
+        
         try {
             const data = typeof jsonContent === 'string' ? JSON.parse(jsonContent) : jsonContent;
             
-            // Validate
-            if (!data.metadata || !data.objects) {
-                throw new Error('Invalid JSON format');
+            // Validate the complete document before touching the scene
+            const validationError = this._validateImportDocument(data);
+            if (validationError) {
+                throw new Error(validationError);
             }
             
-            // Clear scene
+            // Stage phase: reconstruct every object without mutating the scene
+            for (const objData of data.objects) {
+                const mesh = this._reconstructObject(objData);
+                if (!mesh) {
+                    throw new Error(
+                        `Failed to reconstruct object of type "${objData.type}" ` +
+                        `(fonts may not be loaded yet for text shapes)`
+                    );
+                }
+                staged.push({ mesh, objData });
+            }
+            
+            // Commit phase: only reached when every object reconstructed
             this.swk.clearScene(true);
             
             // Restore groups
-            if (data.groups) {
-                data.groups.forEach(groupData => {
-                    this.swk.groupManager.restoreGroup(groupData);
-                });
-            }
+            (data.groups || []).forEach(groupData => {
+                this.swk.groupManager.restoreGroup(groupData);
+            });
             
-            // Restore objects
-            data.objects.forEach(objData => {
-                // Reconstruct options from userData
-                const options = {
-                    color: objData.userData.color,
-                    skipStateCapture: true
-                };
+            // Add staged objects to the scene
+            staged.forEach(({ mesh, objData }) => {
+                this.swk.sceneManager.add(mesh);
+                this.swk.objects.push(mesh);
+                this.swk.emit('objectAdded', mesh);
                 
-                // Map specific properties based on type
-                if (objData.type === 'text') {
-                    options.text = objData.userData.textContent;
-                    options.font = objData.userData.textFont;
-                    options.height = objData.userData.textHeight;
-                    options.bevel = objData.userData.textBevel;
-                } else if (objData.type === 'polygon') {
-                    options.sides = objData.userData.polygonSides;
-                } else if (objData.type === 'tube') {
-                    options.radius = objData.userData.outerRadius;
-                    options.holeRadius = objData.userData.holeRadius;
-                    options.length = objData.userData.length;
-                }
-                
-                // Create shape (adds to scene and swk.objects)
-                // We pass skipStateCapture=true to avoid spamming history (if supported)
-                // But swk.addShape doesn't support it yet. We might need to add it.
-                const mesh = this.swk.addShape(objData.type, options);
-                
-                if (mesh) {
-                    // Restore transform
+                // Restore transform
+                if (objData.transform) {
                     mesh.position.fromArray(objData.transform.position);
                     mesh.quaternion.fromArray(objData.transform.rotation);
                     mesh.scale.fromArray(objData.transform.scale);
-                    
-                    // Restore name
-                    mesh.name = objData.name;
-                    
-                    // Restore all userData
-                    Object.assign(mesh.userData, objData.userData);
-                    
-                    // Handle grouping
-                    if (objData.groupId) {
-                        this.swk.groupManager.restoreObjectToGroup(mesh, objData.groupId);
+                }
+                
+                // Restore name (as plain data; UI renders it as text, F01)
+                mesh.name = typeof objData.name === 'string' ? objData.name : mesh.name;
+                
+                // Restore visibility (F06)
+                if (typeof objData.visible === 'boolean') {
+                    mesh.visible = objData.visible;
+                }
+                
+                // Restore material state (F06)
+                if (objData.material && mesh.material) {
+                    const m = objData.material;
+                    if (Number.isFinite(m.color)) {
+                        mesh.material.color.setHex(m.color);
+                        mesh.userData.color = m.color;
                     }
+                    if (Number.isFinite(m.opacity)) mesh.material.opacity = m.opacity;
+                    if (typeof m.transparent === 'boolean') mesh.material.transparent = m.transparent;
+                    if (typeof m.wireframe === 'boolean') mesh.material.wireframe = m.wireframe;
+                }
+                
+                // Restore sanitized userData
+                Object.assign(mesh.userData, this._sanitizeUserData(objData.userData));
+                
+                // Handle grouping
+                if (objData.groupId) {
+                    this.swk.groupManager.restoreObjectToGroup(mesh, objData.groupId);
                 }
             });
             
@@ -454,7 +669,18 @@ class ExportManager extends EventEmitter {
             return true;
             
         } catch (error) {
+            // Dispose any staged objects so the failed import leaks nothing
+            staged.forEach(({ mesh }) => {
+                if (mesh.geometry) mesh.geometry.dispose();
+                if (mesh.material) {
+                    if (Array.isArray(mesh.material)) mesh.material.forEach(m => m.dispose());
+                    else mesh.material.dispose();
+                }
+            });
+            staged = [];
+            
             console.error('JSON import error:', error);
+            this.emit('importError', { error: error.message });
             return false;
         }
     }

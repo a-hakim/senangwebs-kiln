@@ -95,8 +95,11 @@ class StateCapture {
      * @returns {Object} Serialized group data
      */
     static serializeGroup(group, groupManager) {
+        const groupRecord = groupManager.getGroupByContainer(group);
+        
         const data = {
             uuid: group.uuid,
+            id: groupRecord ? groupRecord.id : null,
             name: group.name,
             position: group.position.toArray(),
             rotation: group.rotation.toArray(),
@@ -133,20 +136,23 @@ class StateCapture {
             transformManager.detach();
         }
 
-        // Clear current scene (remove all user objects and group containers)
+        // Clear current scene (remove all user objects and group containers),
+        // disposing every owned resource in each removed subtree (F16)
         const userObjects = scene.children.filter(obj => 
             obj.userData && (obj.userData.isUserObject || obj.userData.isGroupResult)
         );
         userObjects.forEach(obj => {
             scene.remove(obj);
-            if (obj.geometry) obj.geometry.dispose();
-            if (obj.material) {
-                if (Array.isArray(obj.material)) {
-                    obj.material.forEach(m => m.dispose());
-                } else {
-                    obj.material.dispose();
+            obj.traverse && obj.traverse(child => {
+                if (child.geometry) child.geometry.dispose();
+                if (child.material) {
+                    if (Array.isArray(child.material)) {
+                        child.material.forEach(m => m.dispose());
+                    } else {
+                        child.material.dispose();
+                    }
                 }
-            }
+            });
         });
 
         // Clear GroupManager's internal groups array
@@ -175,35 +181,40 @@ class StateCapture {
 
         // Restore groups
         state.groups.forEach(groupData => {
-            const { group, children } = this.deserializeGroup(groupData, shapeFactory);
-            if (group && children.length > 0) {
-                // Map old UUIDs to new children objects
-                children.forEach(child => {
-                    const originalChildData = groupData.children.find(c => c.uuid === child.uuid);
-                    if (originalChildData) {
-                        uuidMap.set(originalChildData.uuid, child);
+            const { children } = this.deserializeGroup(groupData, shapeFactory);
+            if (children.length > 0) {
+                // Restore the group record directly (no re-centering) so saved
+                // child-local transforms stay valid (F08)
+                const group = groupManager.restoreGroup({
+                    id: groupData.id || `group_${groupManager.groupIdCounter++}`,
+                    name: groupData.name,
+                    transform: {
+                        position: groupData.position,
+                        rotation: [0, 0, 0, 1],
+                        scale: groupData.scale
                     }
                 });
-
-                // Add children to scene temporarily (createGroup will reparent them)
-                children.forEach(child => {
-                    scene.add(child);
+                
+                const container = group.container;
+                container.rotation.fromArray(groupData.rotation);
+                container.visible = groupData.visible;
+                container.uuid = groupData.uuid; // Preserve UUID for selection
+                
+                children.forEach((child, index) => {
+                    const childData = groupData.children[index];
+                    // Restore the saved LOCAL transform beneath the container
+                    if (childData) {
+                        child.position.fromArray(childData.position);
+                        child.rotation.fromArray(childData.rotation);
+                        child.scale.fromArray(childData.scale);
+                        uuidMap.set(childData.uuid, child);
+                    }
+                    groupManager.restoreObjectToGroup(child, group.id);
                     restoredObjects.push(child);
                 });
-
-                // Create the group (this will remove children from scene and parent to group)
-                const groupContainer = groupManager.createGroup(children, groupData.name);
-                if (groupContainer) {
-                    // Restore group transform
-                    groupContainer.position.fromArray(groupData.position);
-                    groupContainer.rotation.fromArray(groupData.rotation);
-                    groupContainer.scale.fromArray(groupData.scale);
-                    groupContainer.visible = groupData.visible;
-                    groupContainer.uuid = groupData.uuid; // Preserve UUID for selection
-
-                    restoredObjects.push(groupContainer);
-                    uuidMap.set(groupData.uuid, groupContainer);
-                }
+                
+                restoredObjects.push(container);
+                uuidMap.set(groupData.uuid, container);
             }
         });
 
@@ -256,10 +267,22 @@ class StateCapture {
             scale: data.scale
         };
 
-        // Special handling for text
+        // Special handling for text - restore ALL geometry parameters (F08)
         if (data.type === SHAPE_TYPES.TEXT) {
             options.text = data.textContent || 'Text';
             options.font = data.textFont || 'sans';
+            options.height = data.userData?.textHeight || 0.2;
+            options.bevel = data.userData?.textBevel || 0.01;
+        }
+
+        // Restore box/sphere dimension options (F17 roundtrip)
+        if (data.type === SHAPE_TYPES.BOX && data.userData?.boxSize) {
+            options.width = data.userData.boxSize[0];
+            options.height = data.userData.boxSize[1];
+            options.depth = data.userData.boxSize[2];
+        }
+        if (data.type === SHAPE_TYPES.SPHERE && data.userData?.sphereRadius != null) {
+            options.radius = data.userData.sphereRadius;
         }
 
         // Special handling for polygon - ensure sides are applied when recreating
@@ -290,6 +313,10 @@ class StateCapture {
 
         // Restore material properties
         if (data.material && obj.material) {
+            // Restore the exact serialized color, including black (F06/F08)
+            if (Number.isFinite(data.material.color)) {
+                obj.material.color.setHex(data.material.color);
+            }
             obj.material.opacity = data.material.opacity;
             obj.material.transparent = data.material.transparent;
             obj.material.wireframe = data.material.wireframe;
@@ -331,13 +358,25 @@ class StateCapture {
     }
 
     /**
-     * Compare two states for equality (useful for detecting changes)
+     * Remove volatile metadata (timestamps) so comparisons reflect semantic
+     * state only (F21)
+     */
+    static stripVolatile(state) {
+        if (!state || typeof state !== 'object') return state;
+        const { timestamp, ...rest } = state;
+        void timestamp;
+        return rest;
+    }
+
+    /**
+     * Compare two states for equality (useful for detecting changes).
+     * Volatile metadata such as capture timestamps is excluded (F21)
      * @param {Object} stateA - First state
      * @param {Object} stateB - Second state
      * @returns {boolean} True if states are equal
      */
     static areStatesEqual(stateA, stateB) {
-        return JSON.stringify(stateA) === JSON.stringify(stateB);
+        return JSON.stringify(this.stripVolatile(stateA)) === JSON.stringify(this.stripVolatile(stateB));
     }
 }
 

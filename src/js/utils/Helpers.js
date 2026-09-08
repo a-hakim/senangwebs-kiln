@@ -24,21 +24,48 @@ export function generateId() {
 }
 
 /**
- * Deep merge objects
+ * Check if value is a plain object (not a class instance, DOM element,
+ * array, or function)
+ */
+export function isPlainObject(item) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const proto = Object.getPrototypeOf(item);
+    return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Deep clone a plain value (objects/arrays). Functions and DOM elements are
+ * returned as-is so callbacks and container references are never cloned (F13)
+ */
+export function deepClone(value) {
+    if (Array.isArray(value)) {
+        return value.map(deepClone);
+    }
+    if (isPlainObject(value)) {
+        const out = {};
+        for (const key of Object.keys(value)) {
+            out[key] = deepClone(value[key]);
+        }
+        return out;
+    }
+    return value;
+}
+
+/**
+ * Deep merge objects. Nested default branches are cloned so separate
+ * instances never share mutable state (F13)
  */
 export function deepMerge(target, source) {
-    const output = { ...target };
+    const output = deepClone(target);
     
-    if (isObject(target) && isObject(source)) {
+    if (isPlainObject(output) && isPlainObject(source)) {
         Object.keys(source).forEach(key => {
-            if (isObject(source[key])) {
-                if (!(key in target)) {
-                    Object.assign(output, { [key]: source[key] });
-                } else {
-                    output[key] = deepMerge(target[key], source[key]);
-                }
+            if (isPlainObject(source[key])) {
+                output[key] = isPlainObject(output[key])
+                    ? deepMerge(output[key], source[key])
+                    : deepClone(source[key]);
             } else {
-                Object.assign(output, { [key]: source[key] });
+                output[key] = source[key];
             }
         });
     }
@@ -79,57 +106,80 @@ export function getTimestamp() {
 }
 
 /**
- * Parse HTML data attributes to config object
+ * Explicit mapping of data attribute keys to canonical config paths (F15).
+ * `data-swk-grid-center-color` -> dataset key `swkGridCenterColor` -> `grid.centerColor`
+ */
+export const SWK_DATA_ATTRIBUTE_MAP = {
+    swkWidth: 'width',
+    swkHeight: 'height',
+    swkViewportBackground: 'viewportBackground',
+    swkOutlineColor: 'outlineColor',
+    swkOutlineThickness: 'outlineThickness',
+    swkGridShow: 'grid.show',
+    swkGridSize: 'grid.size',
+    swkGridDivisions: 'grid.divisions',
+    swkGridCenterColor: 'grid.centerColor',
+    swkGridLinesColor: 'grid.linesColor',
+    swkCameraMode: 'camera.mode',
+    swkCameraFov: 'camera.fov',
+    swkCameraNear: 'camera.near',
+    swkCameraFar: 'camera.far',
+    swkCameraPosition: 'camera.position',
+    swkTransformMode: 'transform.mode',
+    swkTransformSpace: 'transform.space',
+    swkTransformSnapUnit: 'transform.snapUnit',
+    swkUiEnabled: 'ui.enabled',
+    swkUiPanelsShapes: 'ui.panels.shapes',
+    swkUiPanelsProperties: 'ui.panels.properties',
+    swkUiPanelsOutliner: 'ui.panels.outliner',
+    swkUiPanelsControls: 'ui.panels.controls',
+    swkFeaturesGrouping: 'features.grouping',
+    swkFeaturesUndo: 'features.undo',
+    swkFeaturesExport: 'features.export',
+    swkHistoryEnabled: 'history.enabled',
+    swkHistoryMaxSize: 'history.maxSize'
+};
+
+/**
+ * Parse HTML data attributes to config object.
+ * Attributes map explicitly to canonical config keys (F15); unknown
+ * `swk*` attributes are ignored.
  */
 export function parseDataAttributes(element) {
     const config = {};
     const dataset = element.dataset;
     
     for (const key in dataset) {
-        if (key.startsWith('swk')) {
-            // Remove 'swk' prefix and convert to config path
-            // e.g., 'swkUiEnabled' -> 'ui.enabled', 'swkGridShow' -> 'grid.show'
-            let configPath = key.replace('swk', '').replace(/^./, str => str.toLowerCase());
-            
-            // Convert camelCase to dot notation for nested properties
-            // uiEnabled -> ui.enabled, gridShow -> grid.show
-            configPath = configPath.replace(/([A-Z])/g, (match, letter, offset) => {
-                // Special handling for known nested properties
-                const nestedProps = ['ui', 'grid', 'camera', 'history', 'viewport', 'transform', 'lighting'];
-                const beforeLetter = configPath.substring(0, offset);
-                
-                // Check if this is a start of a nested property
-                for (const prop of nestedProps) {
-                    if (beforeLetter.toLowerCase() === prop) {
-                        return '.' + letter.toLowerCase();
-                    }
-                }
-                return letter.toLowerCase();
-            });
-            
-            const value = dataset[key];
-            
-            // Parse value
-            let parsedValue;
-            if (value === 'true') {
-                parsedValue = true;
-            } else if (value === 'false') {
-                parsedValue = false;
-            } else if (value.includes(',')) {
-                // Handle arrays (e.g., "5,5,5" -> [5,5,5])
-                parsedValue = value.split(',').map(v => {
-                    const trimmed = v.trim();
-                    return !isNaN(trimmed) ? parseFloat(trimmed) : trimmed;
-                });
-            } else if (!isNaN(value) && value !== '') {
-                parsedValue = parseFloat(value);
-            } else {
-                parsedValue = value;
-            }
-            
-            // Set nested property
-            setNestedProperty(config, configPath, parsedValue);
+        if (!key.startsWith('swk')) continue;
+        
+        const configPath = SWK_DATA_ATTRIBUTE_MAP[key];
+        if (!configPath) {
+            console.warn(`SWK: Unknown data attribute "data-swk-${key.slice(3).replace(/([A-Z])/g, '-$1').toLowerCase()}" ignored`);
+            continue;
         }
+        
+        const value = dataset[key];
+        
+        // Parse value
+        let parsedValue;
+        if (value === 'true') {
+            parsedValue = true;
+        } else if (value === 'false') {
+            parsedValue = false;
+        } else if (value.includes(',')) {
+            // Handle arrays (e.g., "5,5,5" -> [5,5,5])
+            parsedValue = value.split(',').map(v => {
+                const trimmed = v.trim();
+                return !isNaN(trimmed) ? parseFloat(trimmed) : trimmed;
+            });
+        } else if (!isNaN(value) && value !== '') {
+            parsedValue = parseFloat(value);
+        } else {
+            parsedValue = value;
+        }
+        
+        // Set nested property
+        setNestedProperty(config, configPath, parsedValue);
     }
     
     return config;

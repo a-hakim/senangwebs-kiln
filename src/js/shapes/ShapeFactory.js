@@ -3,12 +3,29 @@
  */
 
 import { SHAPE_TYPES, DEFAULT_COLORS } from '../utils/Constants.js';
+// Bundled mono font so text works on any host/path without extra requests (F14)
+import monoFontData from '../../font/DM_Mono_Regular.json';
+
+/**
+ * Default remote font URLs. Overridable via config (`fonts.sans`, `fonts.serif`).
+ * Mono is bundled, so it is always available.
+ */
+const DEFAULT_FONT_URLS = {
+    sans: 'https://threejs.org/examples/fonts/helvetiker_regular.typeface.json',
+    serif: 'https://threejs.org/examples/fonts/gentilis_regular.typeface.json'
+};
+
+// Module-level shared cache so multiple editor instances share font loads (F14)
+const sharedFontCache = { promises: {}, fonts: {} };
 
 export default class ShapeFactory {
     constructor(config) {
         this.config = config;
         this.fontLoader = new THREE.FontLoader();
-        this.fonts = {};
+        // Mono is parsed synchronously from the bundled data (F14)
+        this.fonts = { mono: this.fontLoader.parse(monoFontData) };
+        this.fontErrors = {};
+        this.fontsReady = null;
         this.shapeCounters = {
             box: 0,
             sphere: 0,
@@ -35,41 +52,79 @@ export default class ShapeFactory {
     }
 
     /**
-     * Load fonts for text shapes
+     * Load fonts for text shapes.
+     * Idempotent and shared across instances. Resolves with per-font results
+     * (never rejects); failures are recorded in `fontErrors` (F14)
+     * @returns {Promise<Array<{name: string, ok: boolean}>>} Readiness contract
      */
     loadFonts(onComplete) {
+        if (this.fontsReady) {
+            // Already loading/loaded - settle the callback once complete
+            if (onComplete) this.fontsReady.then(() => onComplete(), () => onComplete());
+            return this.fontsReady;
+        }
+
         const fontUrls = {
-            sans: 'https://threejs.org/examples/fonts/helvetiker_regular.typeface.json',
-            mono: '/src/font/DM_Mono_Regular.json',
-            serif: 'https://threejs.org/examples/fonts/gentilis_regular.typeface.json'
+            sans: this.config.get('fonts.sans') || DEFAULT_FONT_URLS.sans,
+            serif: this.config.get('fonts.serif') || DEFAULT_FONT_URLS.serif
         };
 
-        let loadedCount = 0;
-        const totalFonts = Object.keys(fontUrls).length;
+        const promises = Object.entries(fontUrls).map(([fontName, url]) =>
+            this._loadFont(fontName, url)
+        );
 
-        for (const [fontName, url] of Object.entries(fontUrls)) {
-            this.fontLoader.load(
-                url,
-                (font) => {
-                    this.fonts[fontName] = font;
-                    loadedCount++;
-                    console.log(`SWK: Font loaded: ${fontName}`);
-                    
-                    if (loadedCount === totalFonts && onComplete) {
-                        onComplete();
-                    }
-                },
-                undefined,
-                (error) => {
-                    console.error(`SWK: Failed to load font ${fontName}:`, error);
-                    loadedCount++;
-                    
-                    if (loadedCount === totalFonts && onComplete) {
-                        onComplete();
-                    }
-                }
-            );
+        this.fontsReady = Promise.all(promises);
+
+        if (onComplete) {
+            this.fontsReady.then(() => onComplete(), () => onComplete());
         }
+
+        return this.fontsReady;
+    }
+
+    /**
+     * Load a single font through the shared cache
+     * @private
+     */
+    _loadFont(fontName, url) {
+        // Already available (from another instance or a previous load)
+        if (sharedFontCache.fonts[fontName]) {
+            this.fonts[fontName] = sharedFontCache.fonts[fontName];
+            return Promise.resolve({ name: fontName, ok: true });
+        }
+
+        if (!sharedFontCache.promises[fontName]) {
+            sharedFontCache.promises[fontName] = new Promise((resolve) => {
+                this.fontLoader.load(
+                    url,
+                    (font) => {
+                        sharedFontCache.fonts[fontName] = font;
+                        resolve({ name: fontName, ok: true });
+                    },
+                    undefined,
+                    () => {
+                        console.warn(`SWK: Failed to load font ${fontName} from ${url}`);
+                        resolve({ name: fontName, ok: false });
+                    }
+                );
+            });
+        }
+
+        return sharedFontCache.promises[fontName].then((result) => {
+            if (result.ok) {
+                this.fonts[fontName] = sharedFontCache.fonts[fontName];
+            } else {
+                this.fontErrors[fontName] = true;
+            }
+            return result;
+        });
+    }
+
+    /**
+     * Check whether a specific font is ready for use (F14)
+     */
+    isFontReady(fontName) {
+        return Boolean(this.fonts[fontName]) && !this.fontErrors[fontName];
     }
 
     /**
@@ -86,19 +141,31 @@ export default class ShapeFactory {
         let geometry;
         let name;
         let isFlat = false;
+        let boxDimensions = null;
+        let sphereRadius = null;
 
         switch (shapeType) {
-            case SHAPE_TYPES.BOX:
-                geometry = new THREE.BoxGeometry(1, 1, 1);
+            case SHAPE_TYPES.BOX: {
+                // Consume documented dimension options (F17)
+                const width = this._finiteOrDefault(options.width, 1);
+                const height = this._finiteOrDefault(options.height, 1);
+                const depth = this._finiteOrDefault(options.depth, 1);
+                geometry = new THREE.BoxGeometry(width, height, depth);
                 this.shapeCounters.box++;
                 name = `Box ${this.shapeCounters.box}`;
+                boxDimensions = [width, height, depth];
                 break;
+            }
 
-            case SHAPE_TYPES.SPHERE:
-                geometry = new THREE.SphereGeometry(0.5, 32, 32);
+            case SHAPE_TYPES.SPHERE: {
+                // Consume documented radius option (F17)
+                const radius = this._finiteOrDefault(options.radius, 0.5);
+                geometry = new THREE.SphereGeometry(radius, 32, 32);
                 this.shapeCounters.sphere++;
                 name = `Sphere ${this.shapeCounters.sphere}`;
+                sphereRadius = radius;
                 break;
+            }
 
             case SHAPE_TYPES.CYLINDER:
                 geometry = new THREE.CylinderGeometry(0.5, 0.5, 1, 32);
@@ -165,8 +232,13 @@ export default class ShapeFactory {
             case SHAPE_TYPES.TEXT:
                 const textContent = options.text || 'Text';
                 const font = options.font || 'sans';
-                const height = options.height || 0.2;
-                const bevel = options.bevel || 0.01;
+                // Accept both documented aliases: `height` and `fontSize` (F17)
+                const height = options.height !== undefined && options.height !== null
+                    ? options.height
+                    : this._finiteOrDefault(options.fontSize, 0.2);
+                const bevel = options.bevel !== undefined && options.bevel !== null
+                    ? options.bevel
+                    : 0.01;
                 
                 geometry = this.createTextGeometry(textContent, font, height, bevel);
                 if (!geometry) {
@@ -319,8 +391,12 @@ export default class ShapeFactory {
         geometry.computeBoundingSphere();
         geometry.center();
 
-        // Create material
-        const color = options.color || DEFAULT_COLORS.SHAPE_DEFAULT;
+        // Create material (nullish check so legitimate black `color: 0` is kept)
+        const hasColor =
+            options.color !== undefined &&
+            options.color !== null &&
+            (typeof options.color === 'number' || typeof options.color === 'string');
+        const color = hasColor ? options.color : DEFAULT_COLORS.SHAPE_DEFAULT;
         const material = new THREE.MeshStandardMaterial({
             color: color,
             roughness: 0.5,
@@ -356,8 +432,20 @@ export default class ShapeFactory {
         if (shapeType === SHAPE_TYPES.TEXT) {
             mesh.userData.textContent = options.text || 'Text';
             mesh.userData.textFont = options.font || 'sans';
-            mesh.userData.textHeight = options.height || 0.2;
-            mesh.userData.textBevel = options.bevel || 0.01;
+            mesh.userData.textHeight = options.height !== undefined && options.height !== null
+                ? options.height
+                : this._finiteOrDefault(options.fontSize, 0.2);
+            mesh.userData.textBevel = options.bevel !== undefined && options.bevel !== null
+                ? options.bevel
+                : 0.01;
+        }
+
+        // Store box/sphere dimensions for save/load/duplicate roundtrips (F17)
+        if (boxDimensions) {
+            mesh.userData.boxSize = [...boxDimensions];
+        }
+        if (sphereRadius !== null) {
+            mesh.userData.sphereRadius = sphereRadius;
         }
 
         // Store polygon-specific data
@@ -518,6 +606,16 @@ export default class ShapeFactory {
         mesh.userData.outerRadius = outerRadius;
 
         return true;
+    }
+
+    /**
+     * Return a finite number value or a fallback (F17 input guards)
+     * @private
+     */
+    _finiteOrDefault(value, fallback) {
+        return typeof value === 'number' && Number.isFinite(value) && value > 0
+            ? value
+            : fallback;
     }
 
     /**

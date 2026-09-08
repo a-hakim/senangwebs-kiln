@@ -110,16 +110,16 @@ class UIManager extends EventEmitter {
         // Append to container
         this.container.appendChild(uiWrapper);
         
-        // Store references
+        // Store references (scoped to this instance's wrapper, F13)
         this.uiElements = {
             wrapper: uiWrapper,
             leftSidebar,
             rightSidebar,
             bottomToolbar,
-            shapesPanel: document.getElementById('swk-shapes-panel'),
-            propertyPanel: document.getElementById('swk-property-panel'),
-            outlinerPanel: document.getElementById('swk-outliner-panel'),
-            controlsPanel: document.getElementById('swk-controls-panel'),
+            shapesPanel: uiWrapper.querySelector('#swk-shapes-panel'),
+            propertyPanel: uiWrapper.querySelector('#swk-property-panel'),
+            outlinerPanel: uiWrapper.querySelector('#swk-outliner-panel'),
+            controlsPanel: uiWrapper.querySelector('#swk-controls-panel'),
             tabButtons: leftSidebar.querySelectorAll('.swk-tab-button')
         };
         
@@ -158,8 +158,8 @@ class UIManager extends EventEmitter {
         if (shapesPanel) shapesPanel.classList.remove('active');
         if (outlinerPanel) outlinerPanel.classList.remove('active');
         
-        // Show selected panel and activate button
-        const targetPanel = document.getElementById(panelId);
+        // Show selected panel and activate button (scoped to instance, F13)
+        const targetPanel = this.uiElements.wrapper.querySelector('#' + panelId);
         const targetButton = Array.from(this.uiElements.tabButtons).find(
             btn => btn.getAttribute('data-panel') === panelId
         );

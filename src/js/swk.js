@@ -38,6 +38,12 @@ import UIManager from "./ui/UIManager.js";
 import ExportManager from "./export/ExportManager.js";
 
 /**
+ * Module-level registry of the editor the user interacted with last, so
+ * window-level keyboard shortcuts are routed to one editor only (F13)
+ */
+let activeEditorInstance = null;
+
+/**
  * Main SWK Class
  */
 class SWK extends EventEmitter {
@@ -87,6 +93,7 @@ class SWK extends EventEmitter {
 
     // State
     this.initialized = false;
+    this.destroyed = false;
     this.animationId = null;
     this.boundAnimate = this.animate.bind(this);
     this.boundOnCanvasClick = this.onCanvasClick.bind(this);
@@ -273,6 +280,13 @@ class SWK extends EventEmitter {
     const canvas = this.renderer.getCanvas();
     canvas.addEventListener("click", this.boundOnCanvasClick);
 
+    // Track this instance as the active editor for keyboard shortcuts (F13)
+    this.boundMarkActiveEditor = () => {
+      activeEditorInstance = this;
+    };
+    this.container.addEventListener("pointerdown", this.boundMarkActiveEditor);
+    this.container.addEventListener("focusin", this.boundMarkActiveEditor);
+
     // Keyboard shortcuts
     window.addEventListener("keydown", this.boundOnKeyDown);
 
@@ -387,16 +401,27 @@ class SWK extends EventEmitter {
   }
 
   /**
-   * Handle keyboard shortcuts
+   * Handle keyboard shortcuts.
+   * Guarded against intercepting text input (including native undo) and
+   * routed only to the active editor instance (F13)
    */
   onKeyDown(event) {
-    // Ignore keyboard shortcuts if user is typing in an input field
+    // Ignore all shortcuts if user is typing in an input field - this
+    // preserves native text undo (Ctrl+Z) inside inputs (F13)
     const target = event.target;
     const isInputField =
       target.tagName === "INPUT" ||
       target.tagName === "TEXTAREA" ||
       target.tagName === "SELECT" ||
       target.isContentEditable;
+    if (isInputField) {
+      return;
+    }
+
+    // Route shortcuts only to the focused/active editor instance (F13)
+    if (activeEditorInstance && activeEditorInstance !== this) {
+      return;
+    }
 
     // Undo/Redo shortcuts (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z)
     if (event.ctrlKey || event.metaKey) {
@@ -418,8 +443,8 @@ class SWK extends EventEmitter {
       }
     }
 
-    // Transform mode shortcuts (T, R, S) - skip if typing in input field
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && !isInputField) {
+    // Transform mode shortcuts (T, R, S)
+    if (!event.ctrlKey && !event.metaKey && !event.altKey) {
       switch (event.key.toLowerCase()) {
         case "t":
           this.setTransformMode("translate");
@@ -597,23 +622,51 @@ class SWK extends EventEmitter {
   }
 
   /**
-   * Import scene from JSON
+   * Import scene from JSON (string, object, or File).
+   * The returned promise settles exactly once, including on FileReader
+   * error/abort and after the editor has been destroyed (F19)
    */
   importJSON(source) {
     if (!this.exportManager) return Promise.resolve(false);
 
-    if (source instanceof File) {
-      return new Promise((resolve) => {
+    if (typeof File !== "undefined" && source instanceof File) {
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const settleResolve = (value) => {
+          if (!settled) {
+            settled = true;
+            resolve(value);
+          }
+        };
+        const settleReject = (error) => {
+          if (!settled) {
+            settled = true;
+            reject(error);
+          }
+        };
+
         const reader = new FileReader();
         reader.onload = (e) => {
-          const content = e.target.result;
-          this.exportManager.importJSON(content).then(resolve);
+          if (this.destroyed) {
+            settleReject(new Error("SWK: Editor destroyed during import"));
+            return;
+          }
+          this.exportManager
+            .importJSON(e.target.result)
+            .then(settleResolve, settleReject);
+        };
+        reader.onerror = () => {
+          console.error("SWK: Failed to read import file");
+          settleReject(new Error("SWK: Failed to read import file"));
+        };
+        reader.onabort = () => {
+          settleReject(new Error("SWK: Import file read aborted"));
         };
         reader.readAsText(source);
       });
-    } else {
-      return this.exportManager.importJSON(source);
     }
+
+    return this.exportManager.importJSON(source);
   }
 
   /**
@@ -623,14 +676,19 @@ class SWK extends EventEmitter {
     // Deselect all
     this.deselectAll();
 
-    // Delete all objects without capturing state for each
+    // Delete group containers first - this removes their children
+    // recursively and reconciles all group registries (F02)
+    this.groupManager.getAllGroups().forEach((group) => {
+      if (group.container) {
+        this._deleteObjectInternal(group.container, false);
+      }
+    });
+
+    // Delete remaining standalone objects without capturing state each time
     // Use a copy of the array since we're modifying it
     [...this.objects].forEach((obj) => {
       this._deleteObjectInternal(obj, false);
     });
-
-    // Clear groups
-    this.groupManager.clearAllGroups();
 
     // Capture state for the clear action
     if (!skipCapture) {
@@ -675,8 +733,46 @@ class SWK extends EventEmitter {
   _deleteObjectInternal(mesh, captureState = false) {
     if (!mesh) return false;
 
-    // Remove from scene
-    this.sceneManager.remove(mesh);
+    // Group container: delete children recursively, then the container (F02)
+    if (this.groupManager && this.groupManager.isGroupContainer(mesh)) {
+      const children = [...mesh.children];
+      children.forEach((child) => this._deleteObjectInternal(child, false));
+
+      // Remove the group record (children deletion may already have removed
+      // an emptied group, so this is a no-op in that case)
+      this.groupManager.removeGroupByContainer(mesh);
+
+      // Remove container from scene
+      if (mesh.parent) {
+        mesh.parent.remove(mesh);
+      }
+
+      // Keep selection manager authoritative (F12)
+      this._syncSelectionAfterRemoval(mesh);
+
+      this.emit("objectRemoved", mesh);
+
+      const callback = this.config.get("callbacks.onObjectRemoved");
+      if (callback && typeof callback === "function") {
+        callback(mesh);
+      }
+
+      if (captureState) {
+        this.captureState(`Delete ${mesh.name}`);
+      }
+
+      return true;
+    }
+
+    // Grouped child: detach from its group registry before removal (F02)
+    if (this.groupManager && this.groupManager.isGrouped(mesh)) {
+      this.groupManager.detachObjectFromGroup(mesh);
+    }
+
+    // Remove from actual parent (not just the scene root, F02)
+    if (mesh.parent) {
+      mesh.parent.remove(mesh);
+    }
 
     // Remove from objects array
     const index = this.objects.indexOf(mesh);
@@ -684,16 +780,8 @@ class SWK extends EventEmitter {
       this.objects.splice(index, 1);
     }
 
-    // Deselect if selected
-    if (this.selectedObject === mesh) {
-      this.deselectAll();
-    }
-
-    // Remove from multi-selection
-    const multiIndex = this.selectedObjects.indexOf(mesh);
-    if (multiIndex > -1) {
-      this.selectedObjects.splice(multiIndex, 1);
-    }
+    // Keep selection manager authoritative (F12)
+    this._syncSelectionAfterRemoval(mesh);
 
     // Dispose geometry and material
     if (mesh.geometry) mesh.geometry.dispose();
@@ -746,6 +834,13 @@ class SWK extends EventEmitter {
           this.selectionManager.addToSelection(dup);
         });
 
+        // Re-sync outlines/public refs and attach controls to the first
+        // duplicate so manager and public selection agree (F12)
+        this.updateSelectionOutlines();
+        if (this.transformControls) {
+          this.transformControls.attach(duplicates[0]);
+        }
+
         // Capture state once for all duplications
         const count = duplicates.length;
         this.captureState(`Duplicate ${count} object${count > 1 ? "s" : ""}`);
@@ -762,14 +857,50 @@ class SWK extends EventEmitter {
    * @private
    */
   /**
+   * Copy runtime appearance (visibility + material state) onto a new mesh (F06)
+   * @private
+   */
+  _copyAppearance(source, target) {
+    if (!source || !target) return;
+
+    target.visible = source.visible;
+
+    if (source.material && target.material) {
+      target.material.color.copy(source.material.color);
+      target.material.opacity = source.material.opacity;
+      target.material.transparent = source.material.transparent;
+      target.material.wireframe = source.material.wireframe;
+      // Keep userData.color in sync with the actual material color
+      target.userData.color = target.material.color.getHex();
+    }
+  }
+
+  /**
    * Get shape options from mesh user data
    * @private
    */
   _getShapeOptions(mesh) {
     const shapeType = mesh.userData.shapeType;
+    // Prefer the actual material color over stale metadata (F06)
+    const color =
+      mesh.material && mesh.material.color
+        ? mesh.material.color.getHex()
+        : mesh.userData.color;
     const options = {
-      color: mesh.userData.color,
+      color,
     };
+
+    // Copy box dimensions if it's a box (F17 roundtrip)
+    if (shapeType === SHAPE_TYPES.BOX && mesh.userData.boxSize) {
+      options.width = mesh.userData.boxSize[0];
+      options.height = mesh.userData.boxSize[1];
+      options.depth = mesh.userData.boxSize[2];
+    }
+
+    // Copy sphere radius if it's a sphere (F17 roundtrip)
+    if (shapeType === SHAPE_TYPES.SPHERE && mesh.userData.sphereRadius != null) {
+      options.radius = mesh.userData.sphereRadius;
+    }
 
     // Copy text options if it's a text shape
     if (shapeType === SHAPE_TYPES.TEXT) {
@@ -809,7 +940,7 @@ class SWK extends EventEmitter {
       const shapeType = child.userData.shapeType;
       const options = this._getShapeOptions(child);
 
-      const duplicate = this.shapeFactory.createShape(shapeType, options);
+        const duplicate = this.shapeFactory.createShape(shapeType, options);
       if (duplicate) {
         // Copy world transform
         const worldPos = new THREE.Vector3();
@@ -823,6 +954,9 @@ class SWK extends EventEmitter {
         duplicate.position.copy(worldPos);
         duplicate.quaternion.copy(worldQuat);
         duplicate.scale.copy(worldScale);
+
+        // Preserve edited appearance (F06)
+        this._copyAppearance(child, duplicate);
 
         // Add to scene temporarily
         this.sceneManager.add(duplicate);
@@ -887,6 +1021,9 @@ class SWK extends EventEmitter {
     duplicate.rotation.copy(mesh.rotation);
     duplicate.scale.copy(mesh.scale);
 
+    // Preserve edited appearance (F06)
+    this._copyAppearance(mesh, duplicate);
+
     // Add to scene
     this.sceneManager.add(duplicate);
     this.objects.push(duplicate);
@@ -911,7 +1048,7 @@ class SWK extends EventEmitter {
     const allObjects = [];
 
     scene.children.forEach((obj) => {
-      if (obj.userData && obj.userData.isUserObject) {
+      if (obj.userData && (obj.userData.isUserObject || obj.userData.isGroupResult)) {
         if (this.groupManager.isGroupContainer(obj)) {
           // This is a group - get its children
           const children = this.groupManager.getGroupChildren(obj);
@@ -950,6 +1087,25 @@ class SWK extends EventEmitter {
 
     // Detach transform controls
     if (this.transformControls) {
+      this.transformControls.detach();
+    }
+  }
+
+  /**
+   * Remove a deleted object from selection state and re-sync outlines,
+   * transform controls, and public getters (F12)
+   * @private
+   */
+  _syncSelectionAfterRemoval(mesh) {
+    if (this.selectionManager && this.selectionManager.isSelected(mesh)) {
+      this.selectionManager.removeFromSelection(mesh);
+    }
+
+    // Re-sync outlines/public refs and re-evaluate transform attachment
+    this.updateSelectionOutlines();
+
+    if (this.transformControls && this.transformControls.object &&
+        !this.selectionManager.isSelected(this.transformControls.object)) {
       this.transformControls.detach();
     }
   }
@@ -998,17 +1154,52 @@ class SWK extends EventEmitter {
   }
 
   /**
-   * Get selected objects
+   * Get selected objects (from the authoritative selection manager, F12)
    */
   getSelectedObjects() {
-    return [...this.selectedObjects];
+    return this.selectionManager
+      ? this.selectionManager.getSelectedObjects()
+      : [];
   }
 
   /**
-   * Get first selected object
+   * Get first selected object (from the authoritative selection manager, F12)
    */
   getSelectedObject() {
-    return this.selectedObject;
+    return this.selectionManager ? this.selectionManager.getSelectedObject() : null;
+  }
+
+  /**
+   * Add an object to the current selection (F17: documented public API)
+   */
+  addToSelection(object) {
+    if (!this.selectionManager || !object) return;
+    this.selectionManager.addToSelection(object);
+    this.updateSelectionOutlines();
+
+    if (this.transformControls) {
+      const selected = this.selectionManager.getSelectedObjects();
+      const primary =
+        selected.find((obj) => this.groupManager.isGroupContainer(obj)) ||
+        selected[0];
+      if (selected.length === 1 || this.groupManager.isGroupContainer(primary)) {
+        this.transformControls.attach(primary);
+      }
+    }
+  }
+
+  /**
+   * Remove an object from the current selection (F17: documented public API)
+   */
+  removeFromSelection(object) {
+    if (!this.selectionManager || !object) return;
+    this.selectionManager.removeFromSelection(object);
+    this.updateSelectionOutlines();
+
+    if (this.transformControls && this.transformControls.object &&
+        !this.selectionManager.isSelected(this.transformControls.object)) {
+      this.transformControls.detach();
+    }
   }
 
   /**
@@ -1074,6 +1265,12 @@ class SWK extends EventEmitter {
   groupSelected() {
     if (!this.groupManager) return null;
 
+    // Respect the documented feature gate (F17)
+    if (this.config && this.config.get("features.grouping") === false) {
+      console.warn("SWK: Grouping feature is disabled");
+      return null;
+    }
+
     const selected = this.selectionManager.getSelectedObjects();
 
     if (selected.length < 1) {
@@ -1107,6 +1304,12 @@ class SWK extends EventEmitter {
    */
   ungroupSelected() {
     if (!this.groupManager) return null;
+
+    // Respect the documented feature gate (F17)
+    if (this.config && this.config.get("features.grouping") === false) {
+      console.warn("SWK: Grouping feature is disabled");
+      return null;
+    }
 
     const selected = this.selectionManager.getSelectedObject();
 
@@ -1182,6 +1385,11 @@ class SWK extends EventEmitter {
    * @returns {boolean} Success
    */
   undo() {
+    // Respect the documented feature gate (F17)
+    if (this.config && this.config.get("features.undo") === false) {
+      console.warn("SWK: Undo feature is disabled");
+      return false;
+    }
     if (this.historyManager) {
       const success = this.historyManager.undo();
       if (success) {
@@ -1222,6 +1430,11 @@ class SWK extends EventEmitter {
    * @returns {boolean} Success
    */
   redo() {
+    // Respect the documented feature gate (F17)
+    if (this.config && this.config.get("features.undo") === false) {
+      console.warn("SWK: Redo feature is disabled");
+      return false;
+    }
     if (this.historyManager) {
       const success = this.historyManager.redo();
       if (success) {
@@ -1373,6 +1586,13 @@ class SWK extends EventEmitter {
     if (canvas) {
       canvas.removeEventListener("click", this.boundOnCanvasClick);
     }
+    if (this.container && this.boundMarkActiveEditor) {
+      this.container.removeEventListener("pointerdown", this.boundMarkActiveEditor);
+      this.container.removeEventListener("focusin", this.boundMarkActiveEditor);
+    }
+    if (activeEditorInstance === this) {
+      activeEditorInstance = null;
+    }
     window.removeEventListener("keydown", this.boundOnKeyDown);
 
     // Dispose modules
@@ -1385,6 +1605,22 @@ class SWK extends EventEmitter {
     if (this.outliner) this.outliner.dispose();
     if (this.lighting) this.lighting.dispose();
     if (this.cameraManager) this.cameraManager.dispose();
+
+    // Dispose all user-owned geometry/material resources (F16)
+    if (this.sceneManager) {
+      const scene = this.sceneManager.getScene();
+      scene.traverse((obj) => {
+        const ud = obj.userData || {};
+        if (ud.isUserObject || ud.isGroupResult) {
+          if (obj.geometry) obj.geometry.dispose();
+          if (obj.material) {
+            if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+            else obj.material.dispose();
+          }
+        }
+      });
+    }
+
     if (this.sceneManager) this.sceneManager.dispose();
     if (this.renderer) this.renderer.dispose();
 
@@ -1414,23 +1650,17 @@ class SWK extends EventEmitter {
     this.removeAllListeners();
 
     this.initialized = false;
+    this.destroyed = true;
     console.log("SWK: Editor destroyed");
   }
 }
 
 /**
- * Auto-initialize on DOM ready
+ * Auto-init helper: available synchronously as soon as the module loads (F15).
+ * Initialize after the DOM is ready (e.g. on DOMContentLoaded or with `defer`).
  */
 if (typeof window !== "undefined") {
-  // Auto-init on DOMContentLoaded
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => {
-      SWK.autoInit = () => Initializer.autoInit(SWK);
-      // Don't auto-init automatically, let user call SWK.autoInit() if needed
-    });
-  } else {
-    SWK.autoInit = () => Initializer.autoInit(SWK);
-  }
+  SWK.autoInit = () => Initializer.autoInit(SWK);
 }
 
 // Export for ES6 modules and UMD

@@ -14,7 +14,7 @@ A lightweight, powerful 3D modeling editor library built on Three.js. Create int
 - **Text Support**: 3D text with multiple fonts (Sans, Serif, Monospace)
 - **Selection System**: Single and multi-select with visual outlining
 - **Transform Controls**: Translate, rotate, and scale with snapping
-- **Grouping**: Organize multiple objects into hierarchical groups
+- **Grouping**: Organize multiple objects into groups (nested groups are not supported)
 - **Undo/Redo**: Full history system with 50 action stack
 - **Complete UI**: Optional panels for shapes, properties, outliner, and controls
 - **Export**: GLTF, GLB, STL, and JSON (save/load) format support
@@ -22,7 +22,7 @@ A lightweight, powerful 3D modeling editor library built on Three.js. Create int
 - **Keyboard Shortcuts**: T/R/S for transform modes, Ctrl+Z/Y for undo/redo
 - **Responsive**: Works on desktop and mobile devices
 - **Customizable**: Extensive configuration options
-- **Lightweight**: Approximately 90KB gzipped (production build)
+- **Lightweight**: ~205KB gzipped JavaScript + ~10KB CSS (production build)
 
 ## Installation
 
@@ -121,7 +121,7 @@ Perfect for quick prototyping or standalone 3D modeling tools.
     <!-- Container with HTML attributes -->
     <div
       id="editor"
-      data-swk-init="true"
+      data-swk
       data-swk-viewport-background="#e2e8f0"
       data-swk-grid-show="true"
       data-swk-camera-mode="perspective"

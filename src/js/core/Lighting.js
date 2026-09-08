@@ -102,13 +102,17 @@ export default class Lighting {
     }
 
     /**
-     * Dispose lighting
+     * Dispose lighting, including shadow map resources (F16)
      */
     dispose() {
         if (this.ambientLight) {
             this.scene.remove(this.ambientLight);
         }
         if (this.directionalLight) {
+            if (this.directionalLight.shadow && this.directionalLight.shadow.map) {
+                this.directionalLight.shadow.map.dispose();
+                this.directionalLight.shadow.map = null;
+            }
             this.scene.remove(this.directionalLight);
         }
     }

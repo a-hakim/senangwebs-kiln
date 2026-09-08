@@ -1,14 +1,23 @@
 {
   "name": "senangwebs-kiln",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "A lightweight, responsive 3D modeling editor library",
-  "main": "dist/swk.js",
-  "types": "dist/swk.d.ts",
+  "main": "dist/swk.min.js",
+  "browser": "dist/swk.min.js",
+  "types": "types/swk.d.ts",
+  "files": [
+    "dist",
+    "types"
+  ],
   "scripts": {
     "dev": "webpack serve -- --mode development --mode=development",
     "build": "webpack --mode production --mode=production",
+    "build:dev": "webpack --mode development",
+    "build:prod": "webpack --mode production",
     "watch": "webpack --watch --mode development",
-    "clean": "rimraf dist"
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "test": "node tests/verify.cjs",
+    "prepack": "npm run build"
   },
   "author": "a-hakim",
   "license": "MIT",
@@ -21,11 +30,11 @@
     "terser-webpack-plugin": "^5.3.9",
     "webpack": "^5.88.0",
     "webpack-cli": "^5.1.4",
-    "webpack-dev-server": "^4.15.1"
+    "webpack-dev-server": "^5.2.6"
   },
   "engines": {
-    "node": ">=14.0.0",
-    "npm": ">=6.0.0"
+    "node": ">=18.0.0",
+    "npm": ">=8.0.0"
   },
   "dependencies": {
     "@bookklik/senangstart-icons": "^1.0.4",

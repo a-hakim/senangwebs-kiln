@@ -57,17 +57,19 @@ class HistoryManager extends EventEmitter {
                 this.shapeFactory
             );
 
-            // Remove any forward history if we made a new change (do this FIRST)
-            this.history = this.history.slice(0, this.historyIndex + 1);
-
-            // Don't capture if state is identical to the last one in current history
-            if (this.history.length > 0) {
-                const lastState = this.history[this.history.length - 1];
-                if (StateCapture.areStatesEqual(state, lastState.state)) {
+            // No-op detection FIRST: compare semantic state (without volatile
+            // timestamps) against the current entry, before touching the
+            // redo stack (F21)
+            if (this.history.length > 0 && this.historyIndex > -1) {
+                const currentState = this.history[this.historyIndex].state;
+                if (StateCapture.areStatesEqual(state, currentState)) {
                     console.log('HistoryManager: State unchanged, skipping capture');
                     return false;
                 }
             }
+
+            // Only now remove any forward history (a real change happened)
+            this.history = this.history.slice(0, this.historyIndex + 1);
 
             // Add to history array
             this.history.push({
@@ -76,12 +78,13 @@ class HistoryManager extends EventEmitter {
                 timestamp: Date.now()
             });
 
-            // Limit history size
-            if (this.history.length > this.maxHistory) {
-                this.history.shift(); // Remove oldest, index stays the same (pointing to same logical position)
-            } else {
-                this.historyIndex++;  // Move index forward only if not over limit
+            // Capacity contract: the limit counts undoable ACTIONS; the
+            // baseline snapshot is preserved in addition (F21)
+            const maxEntries = this.maxHistory + 1;
+            if (this.history.length > maxEntries) {
+                this.history.shift(); // Drop the oldest (baseline) snapshot
             }
+            this.historyIndex = this.history.length - 1;
             
             console.log(`HistoryManager: State captured "${description}" - history: ${this.history.length} states, historyIndex: ${this.historyIndex}`);
             console.log('HistoryManager: Current history:', this.history.map((entry, index) => ({
@@ -293,10 +296,13 @@ class HistoryManager extends EventEmitter {
     }
 
     /**
-     * Clean up resources
+     * Clean up resources.
+     * Drops all retained snapshots without capturing a new one (F16)
      */
     dispose() {
-        this.clear();
+        this.history = [];
+        this.historyIndex = -1;
+        this.isRestoring = false;
         this.removeAllListeners();
         this.scene = null;
         this.selectionManager = null;

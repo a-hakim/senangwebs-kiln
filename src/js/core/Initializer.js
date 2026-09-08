@@ -31,8 +31,9 @@ export default class Initializer {
     }
 
     /**
-     * Auto-initialize from HTML attributes
-     * Note: This will be called from SWK class after it's defined
+     * Auto-initialize from HTML attributes.
+     * Only initializes elements that carry a `data-swk` attribute and have
+     * not been initialized before (idempotent, F15)
      */
     static autoInit(SWKClass) {
         // Find all elements with data-swk attribute
@@ -40,12 +41,22 @@ export default class Initializer {
         const instances = [];
         
         elements.forEach(element => {
+            // Skip already-initialized elements so repeated calls are safe
+            if (element.dataset && element.dataset.swkInitialized === 'true') {
+                return;
+            }
+            
             try {
                 // Parse data attributes
                 const config = parseDataAttributes(element);
                 
                 // Create SWK instance using the element and config
                 const instance = new SWKClass(element, config);
+                
+                // Mark as initialized
+                if (element.dataset) {
+                    element.dataset.swkInitialized = 'true';
+                }
                 instances.push(instance);
             } catch (error) {
                 console.error('SWK: Failed to auto-initialize element:', element, error);

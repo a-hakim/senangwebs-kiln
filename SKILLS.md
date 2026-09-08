@@ -11,7 +11,7 @@ package: senangwebs-kiln
 
 - **Purpose**: Browser-based 3D modeling editor with 19 primitives, 3D text, transforms, grouping, and multi-format export
 - **Browser bundle**: `dist/swk.min.js` with styles in `dist/swk.min.css`
-- **Types**: TypeScript declarations are not currently bundled
+- **Types**: TypeScript declarations are bundled at types/swk.d.ts
 - **Dependencies**: `@bookklik/senangstart-icons`, `three`
 - **Scripts**: `npm run dev`, `npm run build`, `npm run watch`, `npm run clean`
 - **Lifecycle**: call `editor.destroy()` before removing or replacing an editor
